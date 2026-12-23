@@ -118,6 +118,7 @@ data class InputState(
     var handbrake: Boolean = false,
     var nitro: Boolean = false,
     var tiltSteer: Float = 0f, // -1 (left) .. +1 (right)
+    var analogSteer: Float = 0f, // wheel / joystick, -1 .. +1
     var joyX: Float = 0f,      // -1 .. +1
     var joyY: Float = 0f,      // -1 (down) .. +1 (up)
     var sprint: Boolean = false,
@@ -501,7 +502,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
 
         // Compute steering (-1 left .. +1 right)
         val btnSteer = (if (input.steerRight) 1f else 0f) - (if (input.steerLeft) 1f else 0f)
-        val steerInput = (btnSteer + input.tiltSteer * settings.steeringSensitivity).coerceIn(-1f, 1f)
+        val steerInput = (btnSteer + (input.tiltSteer + input.analogSteer) * settings.steeringSensitivity).coerceIn(-1f, 1f)
 
         val maxSpeedMs = (spec.topSpeedKmh / 3.6f) * if (input.nitro && nitroFuel > 2f) 1.28f else 1.0f
         if (input.nitro && input.throttle && nitroFuel > 0f && v.fuel > 0f) {

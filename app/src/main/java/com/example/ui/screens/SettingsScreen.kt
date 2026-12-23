@@ -166,6 +166,12 @@ fun SettingsScreen(
                     }
                 }
 
+                SettingSlider("Steering Sensitivity (wheel, joystick, tilt): ${(settings.steeringSensitivity * 100).toInt()}%", (settings.steeringSensitivity - 0.5f) / 1.3f) { v ->
+                    onUpdate { it.copy(steeringSensitivity = 0.5f + v * 1.3f) }
+                }
+                SettingSlider("Control Size: ${(settings.controlScale * 100).toInt()}%", (settings.controlScale - 0.8f) / 0.45f) { v ->
+                    onUpdate { it.copy(controlScale = 0.8f + v * 0.45f) }
+                }
                 SettingSlider("Control Opacity: ${(settings.controlOpacity * 100).toInt()}%", (settings.controlOpacity - 0.4f) / 0.6f) { v ->
                     onUpdate { it.copy(controlOpacity = 0.4f + v * 0.6f) }
                 }

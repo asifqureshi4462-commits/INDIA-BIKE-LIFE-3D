@@ -450,7 +450,9 @@ enum class DayNightMode(val label: String) {
 }
 
 enum class SteeringMode(val label: String) {
-    BUTTONS("Touch Buttons"),
+    BUTTONS("Buttons"),
+    WHEEL("Wheel"),
+    JOYSTICK("Joystick"),
     TILT("Tilt Phone")
 }
 
@@ -471,7 +473,8 @@ data class GameSettings(
     val steeringMode: SteeringMode = SteeringMode.BUTTONS,
     val steeringSensitivity: Float = 1.0f,
     val controlOpacity: Float = 0.88f,
-    val vibrationEnabled: Boolean = true
+    val vibrationEnabled: Boolean = true,
+    val controlScale: Float = 1.0f
 )
 
 data class SaveData(

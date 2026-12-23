@@ -52,7 +52,8 @@ class SaveManager(context: Context) {
                 } ?: SteeringMode.BUTTONS,
                 steeringSensitivity = sObj.optDouble("sensitivity", 1.0).toFloat().coerceIn(0.5f, 1.8f),
                 controlOpacity = sObj.optDouble("controlOpacity", 0.88).toFloat().coerceIn(0.4f, 1.0f),
-                vibrationEnabled = sObj.optBoolean("vibrationEnabled", true)
+                vibrationEnabled = sObj.optBoolean("vibrationEnabled", true),
+                controlScale = sObj.optDouble("controlScale", 1.0).toFloat().coerceIn(0.8f, 1.25f)
             )
 
             SaveData(
@@ -93,6 +94,7 @@ class SaveManager(context: Context) {
                 put("sensitivity", data.settings.steeringSensitivity.toDouble())
                 put("controlOpacity", data.settings.controlOpacity.toDouble())
                 put("vibrationEnabled", data.settings.vibrationEnabled)
+                put("controlScale", data.settings.controlScale.toDouble())
             })
         }
         prefs.edit().putString(KEY_SAVE, json.toString()).apply()

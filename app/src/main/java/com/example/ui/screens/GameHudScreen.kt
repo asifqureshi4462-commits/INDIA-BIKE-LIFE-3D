@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -274,7 +275,9 @@ fun GameHudScreen(
         // === BOTTOM LEFT CONTROLS ===
         if (hud.inVehicle) {
             Column(
-                modifier = Modifier.align(Alignment.BottomStart).alpha(opacity),
+                modifier = Modifier.align(Alignment.BottomStart).alpha(opacity)
+                    .graphicsLayer(scaleX = state.save.settings.controlScale, scaleY = state.save.settings.controlScale,
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 1f)),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -320,6 +323,10 @@ fun GameHudScreen(
                             onHoldChange = { input.steerRight = it }
                         )
                     }
+                } else if (state.save.settings.steeringMode == SteeringMode.WHEEL) {
+                    SteeringWheelControl(onSteer = { input.analogSteer = it })
+                } else if (state.save.settings.steeringMode == SteeringMode.JOYSTICK) {
+                    VirtualJoystick(onMove = { jx, _ -> input.analogSteer = jx })
                 } else {
                     Box(
                         modifier = Modifier
@@ -335,7 +342,9 @@ fun GameHudScreen(
         } else {
             // Virtual On-Foot Character Joystick
             VirtualJoystick(
-                modifier = Modifier.align(Alignment.BottomStart).alpha(opacity),
+                modifier = Modifier.align(Alignment.BottomStart).alpha(opacity)
+                    .graphicsLayer(scaleX = state.save.settings.controlScale, scaleY = state.save.settings.controlScale,
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 1f)),
                 onMove = { jx, jy -> input.joyX = jx; input.joyY = jy }
             )
         }
@@ -343,7 +352,9 @@ fun GameHudScreen(
         // === BOTTOM RIGHT CONTROLS ===
         if (hud.inVehicle) {
             Column(
-                modifier = Modifier.align(Alignment.BottomEnd).alpha(opacity),
+                modifier = Modifier.align(Alignment.BottomEnd).alpha(opacity)
+                    .graphicsLayer(scaleX = state.save.settings.controlScale, scaleY = state.save.settings.controlScale,
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 1f)),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -392,7 +403,9 @@ fun GameHudScreen(
         } else {
             // On-Foot Action Controls (Jump, Sprint, Enter Vehicle)
             Column(
-                modifier = Modifier.align(Alignment.BottomEnd).alpha(opacity),
+                modifier = Modifier.align(Alignment.BottomEnd).alpha(opacity)
+                    .graphicsLayer(scaleX = state.save.settings.controlScale, scaleY = state.save.settings.controlScale,
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 1f)),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -540,6 +553,7 @@ private fun VirtualJoystick(
     onMove: (Float, Float) -> Unit
 ) {
     var knob by remember { mutableStateOf(Offset.Zero) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onMove(0f, 0f) } }
     val maxR = 46f
 
     Box(
