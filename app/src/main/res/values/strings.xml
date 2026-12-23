@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">India Bike Life 3D</string>
+    <string name="tagline">RIDE • EXPLORE • DRIVE</string>
+    <string name="menu_play">PLAY</string>
+    <string name="menu_free_ride">FREE RIDE</string>
+    <string name="menu_missions">MISSIONS</string>
+    <string name="menu_garage">GARAGE</string>
+    <string name="menu_bike_selection">BIKES</string>
+    <string name="menu_settings">SETTINGS</string>
+    <string name="menu_exit">EXIT</string>
+    <string name="cd_official_logo">India Bike Life 3D official logo</string>
+</resources>

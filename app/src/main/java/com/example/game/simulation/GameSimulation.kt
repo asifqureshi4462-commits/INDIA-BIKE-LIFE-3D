@@ -1,0 +1,1078 @@
+package com.example.game.simulation
+
+import com.example.data.CameraMode
+import com.example.data.DayNightMode
+import com.example.data.GameSettings
+import com.example.data.MissionDef
+import com.example.data.VehicleCatalog
+import com.example.data.VehicleCategory
+import com.example.data.VehicleSpec
+import com.example.data.VehicleStyle
+import com.example.game.world.OuterWorld
+import com.example.game.world.Town
+import com.example.game.world.WorldData
+import kotlin.math.hypot
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+enum class SimMode {
+    MENU_ORBIT,
+    GARAGE_SHOWCASE,
+    PLAYING,
+    PAUSED
+}
+
+data class VehicleEntity(
+    val id: String,
+    val spec: VehicleSpec,
+    var x: Float,
+    var y: Float,
+    var z: Float,
+    var yaw: Float,
+    var speed: Float = 0f,
+    var vy: Float = 0f,
+    var pitch: Float = 0f,
+    var roll: Float = 0f,
+    var steerAngle: Float = 0f,
+    var wheelSpin: Float = 0f,
+    var colorHex: Int = spec.defaultColorHex,
+    var fuel: Float = 100f,
+    var health: Float = 100f,
+    var braking: Boolean = false
+)
+
+const val CITY_POOL = 24
+
+data class TrafficEntity(
+    val style: VehicleStyle,
+    val loopIndex: Int,
+    var wpIndex: Int,
+    var x: Float,
+    var y: Float,
+    var z: Float,
+    var yaw: Float,
+    var speed: Float,
+    val cruiseSpeed: Float,
+    var wheelSpin: Float = 0f,
+    val colorHex: Int,
+    val length: Float,
+    val width: Float
+)
+
+data class PedestrianEntity(
+    var x: Float,
+    var y: Float,
+    var z: Float,
+    var yaw: Float,
+    val minCoord: Float,
+    val maxCoord: Float,
+    val walkAlongZ: Boolean,
+    var dir: Float,
+    val speed: Float,
+    var walkCycle: Float,
+    val shirtColorHex: Int
+)
+
+data class HudSnapshot(
+    val inVehicle: Boolean = true,
+    val vehicleName: String = "Apex R1000 Sports",
+    val vehicleStyle: VehicleStyle = VehicleStyle.SPORTS_BIKE,
+    val speedKmh: Int = 0,
+    val gear: Int = 1,
+    val rpmRatio: Float = 0f,
+    val fuel: Float = 100f,
+    val health: Float = 100f,
+    val nitro: Float = 100f,
+    val zoneName: String = "Modern City",
+    val nearbyVehicleName: String? = null,
+    val playerX: Float = 0f,
+    val playerZ: Float = 14f,
+    val playerYaw: Float = PI.toFloat(),
+    val activeMissionTitle: String? = null,
+    val activeMissionType: String? = null,
+    val checkpointIndex: Int = 0,
+    val checkpointTotal: Int = 0,
+    val checkpointX: Float = 0f,
+    val checkpointZ: Float = 0f,
+    val distanceToTargetM: Int = 0,
+    val missionTimeLeftSec: Float = 0f,
+    val cameraMode: CameraMode = CameraMode.CHASE,
+    val dayProgress: Float = 0.28f, // 0=midnight, 0.5=noon
+    val isNight: Boolean = false,
+    val activeTrafficCount: Int = 0,
+    val trafficPoints: List<Pair<Float, Float>> = emptyList(),
+    val vehiclePoints: List<Triple<Float, Float, String>> = emptyList(),
+    val headlightOn: Boolean = false,
+    val speedRatio: Float = 0f
+)
+
+data class InputState(
+    var throttle: Boolean = false,
+    var brake: Boolean = false,
+    var steerLeft: Boolean = false,
+    var steerRight: Boolean = false,
+    var handbrake: Boolean = false,
+    var nitro: Boolean = false,
+    var tiltSteer: Float = 0f, // -1 (left) .. +1 (right)
+    var joyX: Float = 0f,      // -1 .. +1
+    var joyY: Float = 0f,      // -1 (down) .. +1 (up)
+    var sprint: Boolean = false,
+    var jumpQueued: Boolean = false,
+    var horn: Boolean = false
+)
+
+interface SimEventListener {
+    fun onToast(msg: String)
+    fun onCoinCollected(amount: Int)
+    fun onCrash(intensity: Float)
+    fun onJump()
+    fun onMissionComplete(mission: MissionDef, reward: Int)
+    fun onMissionFailed(mission: MissionDef)
+    fun onCheckpoint(index: Int, total: Int)
+    fun onDistanceDriven(deltaKm: Float)
+}
+
+class GameSimulation(var listener: SimEventListener? = null) {
+    @Volatile var mode: SimMode = SimMode.MENU_ORBIT
+    @Volatile var settings: GameSettings = GameSettings()
+    @Volatile var cameraMode: CameraMode = CameraMode.CHASE
+    @Volatile var headlightsToggle: Boolean = false
+
+    val input = InputState()
+
+    // Player on-foot state
+    var playerX = 0f
+    var playerY = 0f
+    var playerZ = 18f
+    var playerVy = 0f
+    var playerYaw = PI.toFloat() // Facing India Gate (-Z)
+    var playerOnGround = true
+    var playerWalkCycle = 0f
+    var playerMoveSpeed = 0f
+    var inVehicle = true
+    var activeVehicleIndex = 0 // index in worldVehicles
+
+    // World drivable vehicles (index 0 is always the player's equipped main vehicle!)
+    val worldVehicles = mutableListOf<VehicleEntity>()
+    val traffic = mutableListOf<TrafficEntity>()
+    val pedestrians = mutableListOf<PedestrianEntity>()
+    val collectedCoins = mutableSetOf<Int>()
+
+    // Garage showcase preview vehicle
+    var showcaseSpec: VehicleSpec = VehicleCatalog.byId("bike_sports")
+    var showcaseColorHex: Int = showcaseSpec.defaultColorHex
+    var showcaseYaw = 0.65f
+    var garageDragVel = 0f
+
+    // Day/night clock (0.0=midnight, 0.25=sunrise, 0.50=noon, 0.75=sunset)
+    var dayProgress = 0.42f
+    var elapsedTime = 0f
+    var trafficSignalPhase = 0f
+
+    // Active mission
+    var activeMission: MissionDef? = null
+    var checkpointIdx = 0
+    var missionTimeLeft = 0f
+    var nitroFuel = 100f
+
+    // Smooth camera state
+    var camX = 0f; var camY = 5f; var camZ = 30f
+    var lookX = 0f; var lookY = 1.6f; var lookZ = 12f
+    private var crashCooldown = 0f
+    private var serviceToastCooldown = 0f
+    private var coinCooldown = 0f
+    private var distAccumulatorM = 0f
+
+    // Thread-safe snapshot
+    @Volatile var snapshot: HudSnapshot = HudSnapshot()
+        private set
+
+    init {
+        resetWorld(VehicleCatalog.byId("bike_sports"), VehicleCatalog.byId("bike_sports").defaultColorHex)
+    }
+
+    fun resetWorld(playerSpec: VehicleSpec, colorHex: Int) {
+        worldVehicles.clear()
+        // Player's chosen primary ride spawned right on the iconic boulevard facing India Gate!
+        worldVehicles.add(
+            VehicleEntity(
+                id = "player_main",
+                spec = playerSpec,
+                x = 0f,
+                y = WorldData.getDriveHeight(0f, 14f),
+                z = 14f,
+                yaw = PI.toFloat(),
+                colorHex = colorHex
+            )
+        )
+        // Spawn parked drivable vehicles around City, Garage, Fuel Station, Village, Jungle!
+        for ((idx, spot) in WorldData.PARKED_VEHICLES.withIndex()) {
+            val spec = VehicleCatalog.byId(spot.vehicleId)
+            val y = WorldData.getDriveHeight(spot.x, spot.z)
+            worldVehicles.add(
+                VehicleEntity(
+                    id = "parked_$idx",
+                    spec = spec,
+                    x = spot.x, y = y, z = spot.z,
+                    yaw = Math.toRadians(spot.yawDeg.toDouble()).toFloat(),
+                    colorHex = spec.defaultColorHex
+                )
+            )
+        }
+
+        activeVehicleIndex = 0
+        inVehicle = true
+        playerX = 0f; playerY = worldVehicles[0].y; playerZ = 14f; playerYaw = PI.toFloat()
+        nitroFuel = 100f
+        collectedCoins.clear()
+        activeMission = null
+        checkpointIdx = 0
+        missionTimeLeft = 0f
+        spawnTrafficPool()
+        spawnTownTraffic()
+        spawnPedestrians()
+        snapCameraBehindActive()
+        updateSnapshot()
+    }
+
+    fun setEquippedVehicle(spec: VehicleSpec, colorHex: Int) {
+        val main = worldVehicles.firstOrNull()
+        if (main != null) {
+            val x = main.x; val z = main.z; val yaw = main.yaw
+            worldVehicles[0] = VehicleEntity(
+                id = "player_main",
+                spec = spec,
+                x = x, y = WorldData.getDriveHeight(x, z), z = z, yaw = yaw,
+                colorHex = colorHex
+            )
+        }
+        showcaseSpec = spec
+        showcaseColorHex = colorHex
+        updateSnapshot()
+    }
+
+    fun startMission(mission: MissionDef) {
+        activeMission = mission
+        checkpointIdx = 0
+        missionTimeLeft = mission.timeLimitSec
+        val start = mission.checkpoints.first()
+        val next = mission.checkpoints.getOrNull(1) ?: start
+        val yaw = atan2(next.x - start.x, next.z - start.z)
+        teleportTo(start.x, start.z, Math.toDegrees(yaw.toDouble()).toFloat())
+        // If player is on foot, mount main vehicle for mission start
+        if (!inVehicle) {
+            activeVehicleIndex = 0
+            inVehicle = true
+            val v = worldVehicles[0]
+            v.x = start.x; v.z = start.z; v.y = WorldData.getDriveHeight(start.x, start.z); v.yaw = yaw
+            v.speed = 0f; v.fuel = 100f; v.health = 100f
+        }
+        mode = SimMode.PLAYING
+        listener?.onToast("Mission: ${mission.title}!")
+    }
+
+    fun cancelMission() {
+        activeMission = null
+        checkpointIdx = 0
+        missionTimeLeft = 0f
+    }
+
+    fun teleportTo(x: Float, z: Float, yawDeg: Float) {
+        val y = WorldData.getDriveHeight(x, z)
+        val yaw = Math.toRadians(yawDeg.toDouble()).toFloat()
+        if (inVehicle && activeVehicleIndex in worldVehicles.indices) {
+            val v = worldVehicles[activeVehicleIndex]
+            v.x = x; v.y = y; v.z = z; v.yaw = yaw; v.speed = 0f; v.vy = 0f
+        }
+        playerX = x; playerY = y; playerZ = z; playerYaw = yaw; playerVy = 0f
+        snapCameraBehindActive()
+    }
+
+    fun respawnOnNearestRoad() {
+        val px = if (inVehicle) worldVehicles[activeVehicleIndex].x else playerX
+        val pz = if (inVehicle) worldVehicles[activeVehicleIndex].z else playerZ
+        val rx = when {
+            px < -60f -> -120f
+            abs(px - 75f) < abs(px) -> 75f
+            else -> 0f
+        }
+        val rz = when {
+            pz > 100f -> 138f
+            pz > 38f -> 75f
+            pz < -38f -> -75f
+            else -> 0f
+        }
+        teleportTo(rx, rz, 180f)
+        if (inVehicle) {
+            val v = worldVehicles[activeVehicleIndex]
+            v.health = v.health.coerceAtLeast(60f)
+            v.fuel = v.fuel.coerceAtLeast(40f)
+        }
+        listener?.onToast("Respawned on nearest road")
+    }
+
+    fun cycleCamera() {
+        val modes = CameraMode.entries
+        cameraMode = modes[(cameraMode.ordinal + 1) % modes.size]
+    }
+
+    fun toggleHeadlights() {
+        headlightsToggle = !headlightsToggle
+    }
+
+    fun toggleMountVehicle() {
+        if (inVehicle) {
+            // Dismount to the LEFT side of the vehicle
+            val v = worldVehicles[activeVehicleIndex]
+            val rx = -cos(v.yaw)
+            val rz = sin(v.yaw)
+            playerX = v.x - rx * (v.spec.width * 0.8f + 1.0f)
+            playerZ = v.z - rz * (v.spec.width * 0.8f + 1.0f)
+            playerY = WorldData.getDriveHeight(playerX, playerZ)
+            playerYaw = v.yaw
+            playerVy = 0f
+            v.speed *= 0.35f
+            inVehicle = false
+            listener?.onToast("On Foot — Tap Mount near any vehicle")
+        } else {
+            val idx = findNearestVehicleIndex(5.2f)
+            if (idx >= 0) {
+                activeVehicleIndex = idx
+                inVehicle = true
+                listener?.onToast("Driving ${worldVehicles[idx].spec.name}")
+            } else {
+                listener?.onToast("Walk closer to a bike or car")
+            }
+        }
+    }
+
+    fun findNearestVehicleIndex(maxDist: Float): Int {
+        var bestIdx = -1
+        var bestD = maxDist * maxDist
+        for (i in worldVehicles.indices) {
+            val v = worldVehicles[i]
+            val dx = v.x - playerX
+            val dz = v.z - playerZ
+            val d2 = dx * dx + dz * dz
+            if (d2 < bestD) {
+                bestD = d2
+                bestIdx = i
+            }
+        }
+        return bestIdx
+    }
+
+    private fun spawnTrafficPool() {
+        traffic.clear()
+        val styles = listOf(
+            Pair(VehicleStyle.AUTO_RICKSHAW, 0xF5C400),
+            Pair(VehicleStyle.SEDAN_CAR, 0xDCE3ED),
+            Pair(VehicleStyle.STREET_BIKE, 0x0E76D8),
+            Pair(VehicleStyle.SCOOTER, 0x19A8A8),
+            Pair(VehicleStyle.SUV, 0xF2F5FA),
+            Pair(VehicleStyle.BUS, 0x0E76D8),
+            Pair(VehicleStyle.TRUCK, 0xFF7A00),
+            Pair(VehicleStyle.SEDAN_CAR, 0xE52421),
+        )
+        val maxPool = CITY_POOL
+        for (i in 0 until maxPool) {
+            val loopIdx = i % WorldData.CITY_LOOPS
+            val loop = WorldData.TRAFFIC_LOOPS[loopIdx]
+            val wpIdx = i % loop.size
+            val nextIdx = (wpIdx + 1) % loop.size
+            val a = loop[wpIdx]; val b = loop[nextIdx]
+            val frac = ((i * 0.37f) % 0.9f)
+            val x = a.x + (b.x - a.x) * frac
+            val z = a.z + (b.z - a.z) * frac
+            val yaw = atan2(b.x - a.x, b.z - a.z)
+            val (style, col) = styles[i % styles.size]
+            val (len, wid, spd) = when (style) {
+                VehicleStyle.BUS -> Triple(8.2f, 2.4f, 8.8f)
+                VehicleStyle.TRUCK -> Triple(7.5f, 2.4f, 7.8f)
+                VehicleStyle.AUTO_RICKSHAW -> Triple(2.6f, 1.4f, 8.2f)
+                VehicleStyle.STREET_BIKE, VehicleStyle.SCOOTER -> Triple(2.0f, 0.8f, 11.5f)
+                else -> Triple(4.3f, 1.8f, 10.6f)
+            }
+            traffic.add(
+                TrafficEntity(
+                    style = style, loopIndex = loopIdx, wpIndex = nextIdx,
+                    x = x, y = WorldData.getDriveHeight(x, z), z = z,
+                    yaw = yaw, speed = spd, cruiseSpeed = spd,
+                    colorHex = col, length = len, width = wid
+                )
+            )
+        }
+    }
+
+    /** City pool follows the density setting; town vehicles are always on. */
+    fun trafficActive(i: Int) = i < settings.trafficDensity || i >= CITY_POOL
+
+    private fun spawnTownTraffic() {
+        val styles = listOf(VehicleStyle.BUS, VehicleStyle.AUTO_RICKSHAW, VehicleStyle.STREET_BIKE, VehicleStyle.SCOOTER,
+            VehicleStyle.SEDAN_CAR, VehicleStyle.TRUCK, VehicleStyle.BUS, VehicleStyle.SUV)
+        val colors = intArrayOf(0xD62828, 0xF5C400, 0x0E76D8, 0x19A8A8, 0xDCE3ED, 0xFF7A00, 0x1D6FB8, 0xF2F5FA)
+        for ((i, style) in styles.withIndex()) {
+            val loopIdx = WorldData.CITY_LOOPS + i % 2
+            val loop = WorldData.TRAFFIC_LOOPS[loopIdx]
+            val wp = (i / 2 * 2) % loop.size
+            val a = loop[wp]; val b = loop[(wp + 1) % loop.size]
+            val x = (a.x + b.x) / 2; val z = (a.z + b.z) / 2
+            val (len, wid) = when (style) {
+                VehicleStyle.BUS -> 8.2f to 2.4f
+                VehicleStyle.TRUCK -> 7.5f to 2.4f
+                VehicleStyle.AUTO_RICKSHAW -> 2.6f to 1.4f
+                VehicleStyle.STREET_BIKE, VehicleStyle.SCOOTER -> 2.0f to 0.8f
+                else -> 4.3f to 1.8f
+            }
+            traffic.add(TrafficEntity(style = style, loopIndex = loopIdx, wpIndex = (wp + 1) % loop.size,
+                x = x, y = 0f, z = z, yaw = atan2(b.x - a.x, b.z - a.z), speed = 0f, cruiseSpeed = 7f,
+                colorHex = colors[i], length = len, width = wid))
+        }
+    }
+
+    fun step(rawDt: Float) {
+        val dt = rawDt.coerceIn(0.001f, 0.05f)
+        elapsedTime += dt
+        trafficSignalPhase = (trafficSignalPhase + dt) % 18f
+        if (crashCooldown > 0f) crashCooldown -= dt
+        if (serviceToastCooldown > 0f) serviceToastCooldown -= dt
+        if (coinCooldown > 0f) coinCooldown -= dt
+
+        // Day/night progression
+        dayProgress = when (settings.dayNightMode) {
+            DayNightMode.DAY -> 0.44f
+            DayNightMode.SUNSET -> 0.74f
+            DayNightMode.NIGHT -> 0.02f
+            DayNightMode.AUTO -> (dayProgress + dt * 0.0055f) % 1f
+        }
+
+        if (mode == SimMode.PAUSED) {
+            updateSnapshot()
+            return
+        }
+
+        // Traffic & pedestrians keep flowing in menu & gameplay for alive world!
+        updateTraffic(dt)
+        updatePedestrians(dt)
+
+        if (mode == SimMode.GARAGE_SHOWCASE) {
+            showcaseYaw += dt * 0.55f + garageDragVel * dt
+            garageDragVel *= 0.90f
+            updateSnapshot()
+            return
+        }
+
+        if (mode == SimMode.MENU_ORBIT) {
+            val v = worldVehicles.firstOrNull()
+            if (v != null) {
+                val r = 7.4f
+                val a = elapsedTime * 0.36f
+                camX = v.x + sin(a) * r
+                camZ = v.z + cos(a) * r
+                camY = v.y + 2.5f + sin(a * 0.7f) * 0.45f
+                lookX = v.x
+                lookY = v.y + 1.15f
+                lookZ = v.z - 1.2f
+            }
+            updateSnapshot()
+            return
+        }
+
+        // === ACTIVE GAMEPLAY ===
+        if (inVehicle && activeVehicleIndex in worldVehicles.indices) {
+            updateActiveVehicle(worldVehicles[activeVehicleIndex], dt)
+        } else {
+            updatePlayerOnFoot(dt)
+        }
+
+        updateMissionsAndCoins(dt)
+        updateServiceZones(dt)
+        updateCamera(dt)
+        updateSnapshot()
+    }
+
+    private fun updateActiveVehicle(v: VehicleEntity, dt: Float) {
+        val spec = v.spec
+        val isBike = spec.category == VehicleCategory.BIKE
+
+        // Compute steering (-1 left .. +1 right)
+        val btnSteer = (if (input.steerRight) 1f else 0f) - (if (input.steerLeft) 1f else 0f)
+        val steerInput = (btnSteer + input.tiltSteer * settings.steeringSensitivity).coerceIn(-1f, 1f)
+
+        val maxSpeedMs = (spec.topSpeedKmh / 3.6f) * if (input.nitro && nitroFuel > 2f) 1.28f else 1.0f
+        if (input.nitro && input.throttle && nitroFuel > 0f && v.fuel > 0f) {
+            nitroFuel = (nitroFuel - dt * 26f).coerceAtLeast(0f)
+        } else {
+            nitroFuel = (nitroFuel + dt * 9f).coerceAtMost(100f)
+        }
+
+        v.braking = input.brake || input.handbrake
+
+        // Throttle / brake / reverse physics
+        if (v.fuel > 0.1f && input.throttle) {
+            val boost = if (input.nitro && nitroFuel > 2f) 1.55f else 1.0f
+            val speedFactor = (1f - (v.speed / maxSpeedMs).coerceIn(0f, 0.92f) * 0.45f)
+            v.speed += spec.acceleration * boost * speedFactor * dt
+            v.fuel = (v.fuel - dt * 0.35f).coerceAtLeast(0f)
+        } else if (input.brake) {
+            if (v.speed > 0.8f) {
+                v.speed -= spec.braking * dt
+            } else {
+                v.speed -= spec.acceleration * 0.52f * dt // Reverse
+            }
+        } else {
+            // Natural engine drag
+            val drag = if (input.handbrake) 16f else 4.8f
+            if (v.speed > 0f) v.speed = (v.speed - drag * dt).coerceAtLeast(0f)
+            else v.speed = (v.speed + drag * dt).coerceAtMost(0f)
+        }
+
+        if (input.handbrake && abs(v.speed) > 0.3f) {
+            v.speed *= (1f - dt * 2.4f).coerceAtLeast(0.5f)
+        }
+
+        v.speed = v.speed.coerceIn(-maxSpeedMs * 0.28f, maxSpeedMs)
+
+        // Steering response scales naturally with speed
+        val speedAbs = abs(v.speed)
+        val turnAuthority = (speedAbs / 5f).coerceIn(0f, 1f) * (1f - (speedAbs / 80f).coerceIn(0f, 0.38f))
+        val reverseFlip = if (v.speed < -0.2f) -1f else 1f
+        val driftBoost = if (input.handbrake && !isBike && speedAbs > 6f) 1.45f else 1.0f
+        val yawDelta = -steerInput * spec.handling * turnAuthority * driftBoost * reverseFlip * dt
+        v.yaw += yawDelta
+
+        val prevSteer = v.steerAngle
+        v.steerAngle = prevSteer + (steerInput * 28f - prevSteer) * (dt * 12f).coerceAtMost(1f)
+
+        // Integrate position
+        val fx = sin(v.yaw)
+        val fz = cos(v.yaw)
+        val dx = fx * v.speed * dt
+        val dz = fz * v.speed * dt
+        val nextX = (v.x + dx).coerceIn(-OuterWorld.HALF + 8f, OuterWorld.HALF - 8f)
+        val nextZ = (v.z + dz).coerceIn(-OuterWorld.HALF + 8f, OuterWorld.HALF - 8f)
+
+        // Check building & pillar colliders
+        val radius = spec.width * 0.55f + 0.35f
+        val hitBuilding = checkStaticCollision(nextX, nextZ, radius)
+        if (hitBuilding) {
+            if (speedAbs > 4f && crashCooldown <= 0f) {
+                v.health = (v.health - speedAbs * 0.45f).coerceAtLeast(10f)
+                listener?.onCrash((speedAbs / 28f).coerceIn(0.3f, 1f))
+                crashCooldown = 0.45f
+            }
+            v.speed = -v.speed * 0.3f
+        } else {
+            v.x = nextX
+            v.z = nextZ
+        }
+
+        // Prevent riding deep into the river away from bridges
+        if (WorldData.isInDeepWater(v.x, v.z)) {
+            v.speed *= 0.65f
+            val pushDir = if (v.x > WorldData.RIVER_CENTER_X) 1f else -1f
+            v.x += pushDir * 1.4f
+        }
+
+        // Vertical height & jump off ramps!
+        val groundH = WorldData.getDriveHeight(v.x, v.z)
+        if (v.y > groundH + 0.12f || v.vy > 0.2f) {
+            v.vy -= 19.5f * dt
+            v.y += v.vy * dt
+            if (v.y <= groundH) {
+                v.y = groundH
+                if (v.vy < -6f && crashCooldown <= 0f) {
+                    listener?.onCrash(0.45f)
+                    crashCooldown = 0.4f
+                }
+                v.vy = 0f
+            }
+        } else {
+            val prevH = v.y
+            v.y = groundH
+            val climbRate = (groundH - prevH) / dt
+            if (climbRate > 3.2f && speedAbs > 10f) {
+                v.vy = climbRate.coerceAtMost(9.5f)
+            }
+        }
+
+        // Bike lean & car body pitch/roll suspension feel
+        val targetRoll = if (isBike) {
+            steerInput * spec.leanMaxDeg * (speedAbs / 18f).coerceIn(0f, 1f)
+        } else {
+            -steerInput * 4.5f * (speedAbs / 20f).coerceIn(0f, 1f)
+        }
+        v.roll += (targetRoll - v.roll) * (dt * 9f).coerceAtMost(1f)
+
+        val aheadH = WorldData.getDriveHeight(v.x + fx * 1.6f, v.z + fz * 1.6f)
+        val slopePitch = -Math.toDegrees(atan2((aheadH - v.y).toDouble(), 1.6)).toFloat().coerceIn(-25f, 25f)
+        val accelPitch = (if (input.throttle) -3.2f else if (v.braking && v.speed > 2f) 3.8f else 0f)
+        v.pitch += (slopePitch + accelPitch - v.pitch) * (dt * 10f).coerceAtMost(1f)
+
+        // Wheel spin
+        v.wheelSpin += (v.speed / spec.wheelRadius.coerceAtLeast(0.2f)) * dt
+
+        // Sync player position with mounted vehicle
+        playerX = v.x; playerY = v.y; playerZ = v.z; playerYaw = v.yaw
+
+        // Distance counter
+        distAccumulatorM += abs(v.speed) * dt
+        if (distAccumulatorM >= 50f) {
+            listener?.onDistanceDriven(distAccumulatorM / 1000f)
+            distAccumulatorM = 0f
+        }
+
+        // Collisions with traffic vehicles
+        for (t in traffic.filterIndexed { i, _ -> trafficActive(i) }) {
+            val dxT = v.x - t.x
+            val dzT = v.z - t.z
+            val minDist = (spec.width + t.width) * 0.52f + 0.55f
+            val d2 = dxT * dxT + dzT * dzT
+            if (d2 < minDist * minDist && d2 > 0.001f) {
+                val d = sqrt(d2)
+                val nx = dxT / d; val nz = dzT / d
+                val overlap = minDist - d
+                v.x += nx * overlap * 0.7f
+                v.z += nz * overlap * 0.7f
+                if (speedAbs > 3.5f && crashCooldown <= 0f) {
+                    v.speed *= 0.45f
+                    v.health = (v.health - 5f).coerceAtLeast(10f)
+                    listener?.onCrash((speedAbs / 24f).coerceIn(0.35f, 1f))
+                    crashCooldown = 0.5f
+                }
+            }
+        }
+    }
+
+    private fun updatePlayerOnFoot(dt: Float) {
+        val joyMag = sqrt(input.joyX * input.joyX + input.joyY * input.joyY).coerceAtMost(1f)
+        val moveSpeed = if (input.sprint) 9.8f else 5.8f
+
+        if (joyMag > 0.1f) {
+            // Move relative to current camera horizontal direction
+            val camFx = lookX - camX
+            val camFz = lookZ - camZ
+            val camLen = sqrt(camFx * camFx + camFz * camFz).coerceAtLeast(0.01f)
+            val fx = camFx / camLen
+            val fz = camFz / camLen
+            // Right vector = forward x up = (-fz, fx)
+            val rx = -fz
+            val rz = fx
+
+            val mx = fx * input.joyY + rx * input.joyX
+            val mz = fz * input.joyY + rz * input.joyX
+            val targetYaw = atan2(mx, mz)
+            playerYaw = lerpAngle(playerYaw, targetYaw, (dt * 10f).coerceAtMost(1f))
+
+            val nx = (playerX + mx * moveSpeed * dt).coerceIn(-OuterWorld.HALF + 8f, OuterWorld.HALF - 8f)
+            val nz = (playerZ + mz * moveSpeed * dt).coerceIn(-OuterWorld.HALF + 8f, OuterWorld.HALF - 8f)
+            if (!checkStaticCollision(nx, nz, 0.55f) && !WorldData.isInDeepWater(nx, nz)) {
+                playerX = nx; playerZ = nz
+            }
+            playerMoveSpeed = joyMag * moveSpeed
+            playerWalkCycle += dt * (if (input.sprint) 13f else 8.5f) * joyMag
+        } else {
+            playerMoveSpeed = 0f
+        }
+
+        if (input.jumpQueued && playerOnGround) {
+            playerVy = 8.0f
+            playerOnGround = false
+            listener?.onJump()
+        }
+        input.jumpQueued = false
+
+        val groundH = WorldData.getDriveHeight(playerX, playerZ)
+        playerVy -= 20f * dt
+        playerY += playerVy * dt
+        if (playerY <= groundH) {
+            playerY = groundH
+            playerVy = 0f
+            playerOnGround = true
+        }
+    }
+
+    private fun updateTraffic(dt: Float) {
+        val xSignalRed = trafficSignalPhase in 7f..10f || trafficSignalPhase in 15f..18f
+        val zSignalRed = !xSignalRed
+
+        for (i in traffic.indices) {
+            if (!trafficActive(i)) continue
+            val t = traffic[i]
+            val loop = WorldData.TRAFFIC_LOOPS[t.loopIndex]
+            val target = loop[t.wpIndex]
+            val dx = target.x - t.x
+            val dz = target.z - t.z
+            val dist = sqrt(dx * dx + dz * dz)
+
+            if (dist < 2.2f) {
+                t.wpIndex = (t.wpIndex + 1) % loop.size
+                continue
+            }
+
+            val desiredYaw = atan2(dx, dz)
+            t.yaw = lerpAngle(t.yaw, desiredYaw, (dt * 6f).coerceAtMost(1f))
+            val fx = sin(t.yaw); val fz = cos(t.yaw)
+
+            var shouldSlow = false
+            // Respect traffic signals
+            for (sig in WorldData.SIGNALS) {
+                val sx = sig.x - t.x; val sz = sig.z - t.z
+                val sd = sqrt(sx * sx + sz * sz)
+                if (sd in 4.5f..12.5f) {
+                    val dot = (sx * fx + sz * fz) / sd
+                    if (dot > 0.85f) {
+                        val movingAlongX = abs(fx) > abs(fz)
+                        if ((movingAlongX && xSignalRed) || (!movingAlongX && zSignalRed)) {
+                            shouldSlow = true
+                        }
+                    }
+                }
+            }
+
+            // Keep spacing from player vehicle
+            if (!shouldSlow) {
+                val px = playerX - t.x; val pz = playerZ - t.z
+                val pd = sqrt(px * px + pz * pz)
+                if (pd < 11f && pd > 0.5f && (px * fx + pz * fz) / pd > 0.82f) {
+                    shouldSlow = true
+                }
+            }
+
+            // Keep spacing from other traffic ahead
+            if (!shouldSlow) {
+                for (j in traffic.indices) {
+                    if (i == j || !trafficActive(j) || cos(traffic[j].yaw - t.yaw) < -0.5f) continue  // ignore oncoming lane
+                    val o = traffic[j]
+                    val ox = o.x - t.x; val oz = o.z - t.z
+                    val od = sqrt(ox * ox + oz * oz)
+                    if (od < (t.length + o.length) * 0.5f + 5.5f && od > 0.5f) {
+                        if ((ox * fx + oz * fz) / od > 0.84f) {
+                            shouldSlow = true
+                            break
+                        }
+                    }
+                }
+            }
+
+            // Ease off before corners and junction turns
+            val targetSpd = if (shouldSlow) 0f else if (dist < 10f) minOf(t.cruiseSpeed, 4.5f) else t.cruiseSpeed
+            t.speed += (targetSpd - t.speed) * (dt * 3.8f).coerceAtMost(1f)
+            t.x += fx * t.speed * dt
+            t.z += fz * t.speed * dt
+            t.y = WorldData.getDriveHeight(t.x, t.z)
+            t.wheelSpin += t.speed * 2.5f * dt
+        }
+    }
+
+    private fun spawnPedestrians() {
+        pedestrians.clear()
+        val colors = listOf(
+            0xE57A25, 0x19A8A8, 0xE52421, 0xF5B700,
+            0x0E76D8, 0x138808, 0xEEF2F6, 0xA855F7
+        )
+        data class PedSpec(val fixed: Float, val minC: Float, val maxC: Float, val startC: Float, val alongZ: Boolean, val dir: Float, val speed: Float)
+        val specs = listOf(
+            // Central boulevard West sidewalk (clear of India Gate pillars)
+            PedSpec(-7.8f, 14f, 62f, 22f, true, 1f, 1.55f),
+            PedSpec(-7.8f, 14f, 62f, 48f, true, -1f, 1.35f),
+            PedSpec(-7.8f, -62f, -30f, -44f, true, 1f, 1.45f),
+            // Central boulevard East sidewalk
+            PedSpec(7.8f, 18f, 62f, 30f, true, 1f, 1.50f),
+            PedSpec(7.8f, 18f, 62f, 54f, true, -1f, 1.40f),
+            PedSpec(7.8f, -62f, -30f, -38f, true, -1f, 1.60f),
+            // East city avenue West sidewalk (x = 67.2)
+            PedSpec(67.2f, -62f, -12f, -40f, true, 1f, 1.55f),
+            PedSpec(67.2f, 12f, 62f, 24f, true, 1f, 1.45f),
+            PedSpec(67.2f, 12f, 62f, 52f, true, -1f, 1.35f),
+            // East city avenue East sidewalk (x = 82.8)
+            PedSpec(82.8f, -62f, -10f, -28f, true, -1f, 1.50f),
+            PedSpec(82.8f, 12f, 62f, 36f, true, 1f, 1.42f),
+            // Cross road sidewalks (z = ±7.8)
+            PedSpec(7.8f, 14f, 60f, 26f, false, 1f, 1.48f),
+            PedSpec(7.8f, 14f, 60f, 50f, false, -1f, 1.38f),
+            PedSpec(-7.8f, 14f, 60f, 34f, false, -1f, 1.52f),
+            // Indian Village lanes
+            PedSpec(-114f, 12f, 58f, 24f, true, 1f, 1.25f),
+            PedSpec(-9.2f, -138f, -92f, -118f, false, 1f, 1.30f)
+        ) + List(20) { i ->
+            when {
+                i < 6 -> PedSpec(if (i % 2 == 0) 27f else 33f, 634f, 666f, 636f + i * 5f, false, if (i % 3 == 0) 1f else -1f, 1.1f) // bus platform
+                i < 14 -> PedSpec(if (i % 2 == 0) -8.6f else 8.6f, 490f, 550f, 492f + (i - 6) * 7f, false, 1f, 1.4f)
+                else -> PedSpec(if (i % 2 == 0) -63.8f else -76.2f, 570f, 710f, 580f + (i - 14) * 22f, false, -1f, 1.3f)
+            }
+        }
+        for ((idx, s) in specs.withIndex()) {
+            val x = if (s.alongZ) s.fixed else s.startC
+            val z = if (s.alongZ) s.startC else s.fixed
+            val yaw = if (s.alongZ) {
+                if (s.dir > 0f) 0f else PI.toFloat()
+            } else {
+                if (s.dir > 0f) (PI * 0.5).toFloat() else (-PI * 0.5).toFloat()
+            }
+            pedestrians.add(
+                PedestrianEntity(
+                    x = x,
+                    y = WorldData.getTerrainHeight(x, z) + 0.14f,
+                    z = z,
+                    yaw = yaw,
+                    minCoord = s.minC,
+                    maxCoord = s.maxC,
+                    walkAlongZ = s.alongZ,
+                    dir = s.dir,
+                    speed = s.speed,
+                    walkCycle = idx * 0.9f,
+                    shirtColorHex = colors[idx % colors.size]
+                )
+            )
+        }
+    }
+
+    private fun updatePedestrians(dt: Float) {
+        for (p in pedestrians) {
+            // Town pedestrians wait while a vehicle is close
+            if (Town.contains(p.x, p.z) && traffic.indices.any { trafficActive(it) && hypot(traffic[it].x - p.x, traffic[it].z - p.z) < 3.5f }) continue
+            if (p.walkAlongZ) {
+                p.z += p.dir * p.speed * dt
+                if (p.z >= p.maxCoord) {
+                    p.z = p.maxCoord
+                    p.dir = -1f
+                } else if (p.z <= p.minCoord) {
+                    p.z = p.minCoord
+                    p.dir = 1f
+                }
+                p.yaw = if (p.dir > 0f) 0f else PI.toFloat()
+            } else {
+                p.x += p.dir * p.speed * dt
+                if (p.x >= p.maxCoord) {
+                    p.x = p.maxCoord
+                    p.dir = -1f
+                } else if (p.x <= p.minCoord) {
+                    p.x = p.minCoord
+                    p.dir = 1f
+                }
+                p.yaw = if (p.dir > 0f) (PI * 0.5).toFloat() else (-PI * 0.5).toFloat()
+            }
+            p.y = WorldData.getTerrainHeight(p.x, p.z) + 0.14f
+            p.walkCycle += dt * p.speed * 4.5f
+        }
+    }
+
+    private fun updateMissionsAndCoins(dt: Float) {
+        val px = if (inVehicle) worldVehicles[activeVehicleIndex].x else playerX
+        val pz = if (inVehicle) worldVehicles[activeVehicleIndex].z else playerZ
+
+        // Free-roam collectible coins
+        if (coinCooldown <= 0f) {
+            for (i in WorldData.COINS.indices) {
+                if (i in collectedCoins) continue
+                val c = WorldData.COINS[i]
+                val dx = px - c.x; val dz = pz - c.z
+                if (dx * dx + dz * dz < 11.5f) {
+                    collectedCoins.add(i)
+                    coinCooldown = 0.2f
+                    listener?.onCoinCollected(100)
+                    break
+                }
+            }
+        }
+
+        // Active mission checkpoint logic
+        val m = activeMission ?: return
+        missionTimeLeft -= dt
+        if (missionTimeLeft <= 0f) {
+            activeMission = null
+            listener?.onMissionFailed(m)
+            return
+        }
+
+        val cp = m.checkpoints[checkpointIdx]
+        val dx = px - cp.x; val dz = pz - cp.z
+        if (dx * dx + dz * dz < 34f) {
+            checkpointIdx++
+            if (checkpointIdx >= m.checkpoints.size) {
+                activeMission = null
+                listener?.onMissionComplete(m, m.rewardCoins)
+            } else {
+                listener?.onCheckpoint(checkpointIdx, m.checkpoints.size)
+            }
+        }
+    }
+
+    private fun updateServiceZones(dt: Float) {
+        if (!inVehicle) return
+        val v = worldVehicles[activeVehicleIndex]
+        if (abs(v.speed) > 4.5f) return
+
+        for (zone in WorldData.SERVICE_ZONES) {
+            val dx = v.x - zone.x; val dz = v.z - zone.z
+            if (dx * dx + dz * dz <= zone.radius * zone.radius) {
+                if (zone.isFuel && v.fuel < 99.5f) {
+                    v.fuel = (v.fuel + dt * 38f).coerceAtMost(100f)
+                    if (serviceToastCooldown <= 0f) {
+                        listener?.onToast("Refueling at ${zone.name}...")
+                        serviceToastCooldown = 3.2f
+                    }
+                } else if (!zone.isFuel && v.health < 99.5f) {
+                    v.health = (v.health + dt * 42f).coerceAtMost(100f)
+                    if (serviceToastCooldown <= 0f) {
+                        listener?.onToast("Repairing at ${zone.name}...")
+                        serviceToastCooldown = 3.2f
+                    }
+                }
+            }
+        }
+    }
+
+    private fun updateCamera(dt: Float) {
+        val (targetX, targetY, targetZ, lx, ly, lz) = if (inVehicle) {
+            val v = worldVehicles[activeVehicleIndex]
+            val fx = sin(v.yaw); val fz = cos(v.yaw)
+            val isLarge = v.spec.style == VehicleStyle.BUS || v.spec.style == VehicleStyle.TRUCK
+            val dist = when (cameraMode) {
+                CameraMode.CHASE -> if (isLarge) 12.8f else if (v.spec.category == VehicleCategory.BIKE) 6.6f else 8.4f
+                CameraMode.CLOSE -> if (isLarge) 9.4f else 4.4f
+                CameraMode.FAR -> if (isLarge) 17.5f else 11.4f
+            }
+            val height = when (cameraMode) {
+                CameraMode.CHASE -> if (isLarge) 5.2f else 2.85f
+                CameraMode.CLOSE -> if (isLarge) 3.9f else 1.85f
+                CameraMode.FAR -> if (isLarge) 7.4f else 4.8f
+            }
+            val speedPull = (abs(v.speed) / 55f).coerceIn(0f, 1.8f)
+            floatArrayOf(
+                v.x - fx * (dist + speedPull),
+                v.y + height,
+                v.z - fz * (dist + speedPull),
+                v.x + fx * 4.5f,
+                v.y + if (isLarge) 2.2f else 1.35f,
+                v.z + fz * 4.5f
+            )
+        } else {
+            val fx = sin(playerYaw); val fz = cos(playerYaw)
+            floatArrayOf(
+                playerX - fx * 6.2f,
+                playerY + 3.0f,
+                playerZ - fz * 6.2f,
+                playerX + fx * 1.2f,
+                playerY + 1.4f,
+                playerZ + fz * 1.2f
+            )
+        }
+
+        val smooth = (dt * 7.5f).coerceAtMost(1f)
+        camX += (targetX - camX) * smooth
+        camY += (targetY - camY) * smooth
+        camZ += (targetZ - camZ) * smooth
+        val minCamY = WorldData.getTerrainHeight(camX, camZ) + 1.4f
+        if (camY < minCamY) camY = minCamY
+        lookX += (lx - lookX) * smooth
+        lookY += (ly - lookY) * smooth
+        lookZ += (lz - lookZ) * smooth
+    }
+
+    private fun snapCameraBehindActive() {
+        val v = worldVehicles.getOrNull(activeVehicleIndex) ?: return
+        val fx = sin(v.yaw); val fz = cos(v.yaw)
+        camX = v.x - fx * 7.2f
+        camY = v.y + 3.0f
+        camZ = v.z - fz * 7.2f
+        lookX = v.x + fx * 4f
+        lookY = v.y + 1.4f
+        lookZ = v.z + fz * 4f
+    }
+
+    private fun checkStaticCollision(x: Float, z: Float, r: Float): Boolean {
+        if (!OuterWorld.isCore(x, z) && OuterWorld.hitsTree(x, z, r)) return true
+        if (Town.hits(x, z, r) || Town.hitsStand(x, z, r)) return true
+        for (c in WorldData.COLLIDERS) {
+            if (x + r > c.minX && x - r < c.maxX && z + r > c.minZ && z - r < c.maxZ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun lerpAngle(a: Float, b: Float, t: Float): Float {
+        var diff = (b - a) % (2f * PI.toFloat())
+        if (diff > PI) diff -= 2f * PI.toFloat()
+        if (diff < -PI) diff += 2f * PI.toFloat()
+        return a + diff * t
+    }
+
+    fun isNightTime(): Boolean = dayProgress < 0.22f || dayProgress > 0.78f
+
+    private fun updateSnapshot() {
+        val v = worldVehicles.getOrNull(activeVehicleIndex)
+        val px = if (inVehicle && v != null) v.x else playerX
+        val pz = if (inVehicle && v != null) v.z else playerZ
+        val pyaw = if (inVehicle && v != null) v.yaw else playerYaw
+        val speedKmh = if (inVehicle && v != null) (abs(v.speed) * 3.6f).toInt() else 0
+        val topKmh = v?.spec?.topSpeedKmh ?: 120f
+        val gear = when {
+            speedKmh < 2 -> 1
+            speedKmh < 32 -> 1
+            speedKmh < 68 -> 2
+            speedKmh < 105 -> 3
+            speedKmh < 150 -> 4
+            speedKmh < 200 -> 5
+            else -> 6
+        }
+        val m = activeMission
+        val cp = if (m != null && checkpointIdx < m.checkpoints.size) m.checkpoints[checkpointIdx] else null
+        val distTarget = if (cp != null) {
+            val dx = cp.x - px; val dz = cp.z - pz
+            sqrt(dx * dx + dz * dz).toInt()
+        } else 0
+        val nearby = if (!inVehicle) {
+            val idx = findNearestVehicleIndex(5.2f)
+            if (idx >= 0) worldVehicles[idx].spec.name else null
+        } else null
+
+        val activeTraffic = settings.trafficDensity.coerceIn(0, traffic.size)
+        val tPts = ArrayList<Pair<Float, Float>>(activeTraffic)
+        for (i in 0 until activeTraffic) {
+            tPts.add(traffic[i].x to traffic[i].z)
+        }
+        val vPts = worldVehicles.map { Triple(it.x, it.z, it.spec.name) }
+
+        snapshot = HudSnapshot(
+            inVehicle = inVehicle,
+            vehicleName = v?.spec?.name ?: "",
+            vehicleStyle = v?.spec?.style ?: VehicleStyle.SPORTS_BIKE,
+            speedKmh = speedKmh,
+            gear = gear,
+            rpmRatio = ((speedKmh % 48) / 48f).coerceIn(0.15f, 1f),
+            fuel = v?.fuel ?: 100f,
+            health = v?.health ?: 100f,
+            nitro = nitroFuel,
+            zoneName = WorldData.getZoneName(px, pz),
+            nearbyVehicleName = nearby,
+            playerX = px,
+            playerZ = pz,
+            playerYaw = pyaw,
+            activeMissionTitle = m?.title,
+            activeMissionType = m?.type?.name,
+            checkpointIndex = checkpointIdx,
+            checkpointTotal = m?.checkpoints?.size ?: 0,
+            checkpointX = cp?.x ?: 0f,
+            checkpointZ = cp?.z ?: 0f,
+            distanceToTargetM = distTarget,
+            missionTimeLeftSec = missionTimeLeft,
+            cameraMode = cameraMode,
+            dayProgress = dayProgress,
+            isNight = isNightTime(),
+            activeTrafficCount = activeTraffic,
+            trafficPoints = tPts,
+            vehiclePoints = vPts,
+            headlightOn = headlightsToggle || isNightTime(),
+            speedRatio = (speedKmh / topKmh).coerceIn(0f, 1f)
+        )
+    }
+
+    private operator fun FloatArray.component6(): Float = this[5]
+}

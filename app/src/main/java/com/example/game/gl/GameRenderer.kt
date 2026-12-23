@@ -1,0 +1,653 @@
+package com.example.game.gl
+
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import com.example.data.GraphicsQuality
+import com.example.data.VehicleCategory
+import com.example.data.VehicleStyle
+import com.example.game.entities.CpuEntityMeshes
+import com.example.game.entities.EntityMeshes
+import com.example.game.simulation.GameSimulation
+import com.example.game.simulation.SimMode
+import com.example.game.world.CpuWorldMeshes
+import com.example.game.world.WorldData
+import com.example.game.world.WorldMeshes
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+
+class GameRenderer(
+    private val sim: GameSimulation,
+    private val onWorldReady: () -> Unit = {},
+    private val onLoadProgress: (Float, String) -> Unit = { _, _ -> }
+) : GLSurfaceView.Renderer {
+
+    private var worldShader: ShaderProgram? = null
+    private var skyShader: ShaderProgram? = null
+    private var shadowShader: ShaderProgram? = null
+    private var textures: TextureLibrary? = null
+    private var worldMeshes: WorldMeshes? = null
+    private var entityMeshes: EntityMeshes? = null
+    private var builtLowQuality = false
+
+    // Async off-GL-thread staging so Frame 1 completes in <5ms (prevents SurfaceSyncGroup 1000ms timeout!)
+    @Volatile private var pendingBitmaps: TextureBitmaps? = null
+    @Volatile private var pendingWorldCpu: CpuWorldMeshes? = null
+    @Volatile private var pendingEntityCpu: CpuEntityMeshes? = null
+    @Volatile private var loaderThread: Thread? = null
+    @Volatile private var released = false
+    private var framesDrawn = 0
+    private var shadersReady = false
+
+    private val projMatrix = FloatArray(16)
+    private val viewMatrix = FloatArray(16)
+    private val vpMatrix = FloatArray(16)
+    private val modelMatrix = FloatArray(16)
+    private val mvpMatrix = FloatArray(16)
+    private val childMatrix = FloatArray(16)
+    private val wheelMatrix = FloatArray(16)
+
+    // World shader handles
+    private var uMVP = -1; private var uModel = -1
+    private var uTex = -1; private var uUseTex = -1; private var uTexScale = -1; private var uTexScroll = -1
+    private var uTintColor = -1; private var uTintAmount = -1
+    private var uCamPos = -1; private var uSunDir = -1; private var uSunColor = -1
+    private var uSkyAmbient = -1; private var uGroundAmbient = -1
+    private var uFogColor = -1; private var uFogDensity = -1
+    private var uNightFactor = -1; private var uAlpha = -1
+    private var uHeadlightOn = -1; private var uHeadlightPos = -1; private var uHeadlightDir = -1
+    private var aPos = -1; private var aNormal = -1; private var aColor = -1; private var aMat = -1
+
+    private var lastTimeNs = 0L
+    private var viewportW = 1280
+    private var viewportH = 720
+    private var readyFired = false
+
+    private var chunks: ChunkStreamer? = null
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        // Release any stale handles if EGL context was lost & recreated
+        deleteGlResources()
+        shadersReady = false
+        framesDrawn = 0
+        readyFired = false
+        released = false
+
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDepthFunc(GLES20.GL_LEQUAL)
+        GLES20.glEnable(GLES20.GL_CULL_FACE)
+        GLES20.glCullFace(GLES20.GL_BACK)
+        // Match AsphaltObsidian (#0B111C) so initial clear blends cleanly behind SplashScreen
+        GLES20.glClearColor(0.043f, 0.067f, 0.110f, 1f)
+        lastTimeNs = System.nanoTime()
+
+        builtLowQuality = sim.settings.graphicsQuality == GraphicsQuality.LOW
+        startAsyncAssetBuild(builtLowQuality)
+    }
+
+    private fun startAsyncAssetBuild(lowQuality: Boolean) {
+        if (loaderThread?.isAlive == true) return
+        val thread = Thread({
+            if (released || Thread.currentThread().isInterrupted) return@Thread
+            onLoadProgress(0.18f, "Generating road & building textures...")
+            val bitmaps = TextureLibrary.generateBitmaps()
+            if (released || Thread.currentThread().isInterrupted) {
+                bitmaps.recycleAll()
+                return@Thread
+            }
+            pendingBitmaps = bitmaps
+
+            onLoadProgress(0.46f, "Sculpting City, Village & Jungle...")
+            val worldCpu = WorldMeshes.buildCpu(lowQuality)
+            if (released || Thread.currentThread().isInterrupted) return@Thread
+            pendingWorldCpu = worldCpu
+
+            onLoadProgress(0.76f, "Assembling bikes, cars & riders...")
+            val entityCpu = EntityMeshes.buildCpu()
+            if (released || Thread.currentThread().isInterrupted) return@Thread
+            pendingEntityCpu = entityCpu
+            onLoadProgress(0.90f, "Uploading 3D world to GPU...")
+        }, "IBL3D-AssetLoader").apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY - 1
+        }
+        loaderThread = thread
+        thread.start()
+    }
+
+    private fun compileShaders() {
+        worldShader = ShaderProgram(ShaderProgram.WORLD_VERT, ShaderProgram.WORLD_FRAG, "world").also { s ->
+            uMVP = s.uniform("uMVP"); uModel = s.uniform("uModel")
+            uTex = s.uniform("uTex"); uUseTex = s.uniform("uUseTex")
+            uTexScale = s.uniform("uTexScale"); uTexScroll = s.uniform("uTexScroll")
+            uTintColor = s.uniform("uTintColor"); uTintAmount = s.uniform("uTintAmount")
+            uCamPos = s.uniform("uCameraPos"); uSunDir = s.uniform("uSunDir"); uSunColor = s.uniform("uSunColor")
+            uSkyAmbient = s.uniform("uSkyAmbient"); uGroundAmbient = s.uniform("uGroundAmbient")
+            uFogColor = s.uniform("uFogColor"); uFogDensity = s.uniform("uFogDensity")
+            uNightFactor = s.uniform("uNightFactor"); uAlpha = s.uniform("uAlpha")
+            uHeadlightOn = s.uniform("uHeadlightOn"); uHeadlightPos = s.uniform("uHeadlightPos"); uHeadlightDir = s.uniform("uHeadlightDir")
+            aPos = s.attr("aPos"); aNormal = s.attr("aNormal"); aColor = s.attr("aColor"); aMat = s.attr("aMat")
+        }
+        skyShader = ShaderProgram(ShaderProgram.SKY_VERT, ShaderProgram.SKY_FRAG, "sky")
+        shadowShader = ShaderProgram(ShaderProgram.SHADOW_VERT, ShaderProgram.SHADOW_FRAG, "shadow")
+        shadersReady = true
+    }
+
+    private fun deleteGlResources() {
+        worldShader?.delete(); worldShader = null
+        skyShader?.delete(); skyShader = null
+        shadowShader?.delete(); shadowShader = null
+        textures?.delete(); textures = null
+        worldMeshes?.delete(); worldMeshes = null
+        // Old GL handles are invalid after context loss: drop and stream again
+        chunks?.loaded?.values?.forEach { it.delete() }
+        chunks?.shutdown(); chunks = null
+        entityMeshes?.delete(); entityMeshes = null
+    }
+
+    fun release() {
+        released = true
+        loaderThread?.interrupt()
+        loaderThread = null
+        pendingBitmaps?.recycleAll()
+        pendingBitmaps = null
+        pendingWorldCpu = null
+        pendingEntityCpu = null
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        viewportW = width.coerceAtLeast(1)
+        viewportH = height.coerceAtLeast(1)
+        GLES20.glViewport(0, 0, viewportW, viewportH)
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        val now = System.nanoTime()
+        val dt = ((now - lastTimeNs) / 1_000_000_000.0f).coerceIn(0.001f, 0.05f)
+        lastTimeNs = now
+
+        // Frame 1 MUST return in <5ms so SurfaceView completes Android SurfaceSyncGroup transaction immediately!
+        if (framesDrawn == 0) {
+            framesDrawn++
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+            return
+        }
+        framesDrawn++
+
+        // Progressive 1-step-per-frame GPU upload keeps every frame snappy with zero stalls
+        if (!shadersReady) {
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+            compileShaders()
+            return
+        }
+        if (textures == null) {
+            val bmps = pendingBitmaps
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+            if (bmps != null) {
+                pendingBitmaps = null
+                textures = TextureLibrary(bmps)
+            }
+            return
+        }
+        if (worldMeshes == null) {
+            val cpuW = pendingWorldCpu
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+            if (cpuW != null) {
+                pendingWorldCpu = null
+                worldMeshes = cpuW.upload()
+            }
+            return
+        }
+        if (entityMeshes == null) {
+            val cpuE = pendingEntityCpu
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+            if (cpuE != null) {
+                pendingEntityCpu = null
+                entityMeshes = cpuE.upload()
+                if (!readyFired) {
+                    readyFired = true
+                    onLoadProgress(1f, "Ready to ride!")
+                    onWorldReady()
+                }
+            }
+            return
+        }
+
+        sim.step(dt)
+
+        val ws = worldShader ?: return
+        val wm = worldMeshes ?: return
+        val em = entityMeshes ?: return
+        val tx = textures ?: return
+
+        val aspect = viewportW.toFloat() / viewportH.toFloat()
+        val speedFov = if (sim.mode == SimMode.PLAYING && sim.inVehicle) sim.snapshot.speedRatio * 10f else 0f
+        Matrix.perspectiveM(projMatrix, 0, 56f + speedFov, aspect, 0.35f, sim.settings.graphicsQuality.drawDistance + 160f)
+
+        val dayP = sim.dayProgress
+        val sunAngle = (dayP - 0.25f) * (2f * PI.toFloat())
+        val sunY = sin(sunAngle)
+        val sunX = cos(sunAngle) * 0.75f
+        val sunZ = -0.45f
+        val nightFactor = ((-sunY + 0.12f) / 0.45f).coerceIn(0f, 1f)
+        val sunsetFactor = (1f - abs(sunY) / 0.28f).coerceIn(0f, 1f)
+
+        val topR = mix(mix(0.06f, 0.24f, sunsetFactor), 0.04f, nightFactor)
+        val topG = mix(mix(0.48f, 0.20f, sunsetFactor), 0.07f, nightFactor)
+        val topB = mix(mix(0.92f, 0.42f, sunsetFactor), 0.18f, nightFactor)
+        val horR = mix(mix(0.62f, 0.96f, sunsetFactor), 0.07f, nightFactor)
+        val horG = mix(mix(0.84f, 0.52f, sunsetFactor), 0.10f, nightFactor)
+        val horB = mix(mix(0.98f, 0.30f, sunsetFactor), 0.20f, nightFactor)
+
+        val sunR = mix(mix(1.0f, 1.0f, sunsetFactor), 0.38f, nightFactor)
+        val sunG = mix(mix(0.96f, 0.62f, sunsetFactor), 0.46f, nightFactor)
+        val sunB = mix(mix(0.88f, 0.38f, sunsetFactor), 0.72f, nightFactor)
+
+        val skyAmbR = mix(0.58f, 0.14f, nightFactor)
+        val skyAmbG = mix(0.70f, 0.19f, nightFactor)
+        val skyAmbB = mix(0.84f, 0.32f, nightFactor)
+        val grdAmbR = mix(0.30f, 0.07f, nightFactor)
+        val grdAmbG = mix(0.28f, 0.08f, nightFactor)
+        val grdAmbB = mix(0.24f, 0.11f, nightFactor)
+
+        val lightDirX = if (nightFactor > 0.7f) -sunX else sunX
+        val lightDirY = if (nightFactor > 0.7f) 0.62f else sunY.coerceAtLeast(0.16f)
+        val lightDirZ = sunZ
+
+        val isGarage = sim.mode == SimMode.GARAGE_SHOWCASE
+        val camX: Float; val camY: Float; val camZ: Float
+        val lookX: Float; val lookY: Float; val lookZ: Float
+        if (isGarage) {
+            val dist = if (sim.showcaseSpec.length > 6f) 10.6f else if (sim.showcaseSpec.category == VehicleCategory.BIKE) 4.1f else 6.4f
+            camX = 0f; camY = if (sim.showcaseSpec.length > 6f) 3.4f else 1.8f; camZ = dist
+            lookX = 0f; lookY = if (sim.showcaseSpec.length > 6f) 1.5f else 0.9f; lookZ = 0f
+        } else {
+            camX = sim.camX; camY = sim.camY; camZ = sim.camZ
+            lookX = sim.lookX; lookY = sim.lookY; lookZ = sim.lookZ
+        }
+
+        Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, lookX, lookY, lookZ, 0f, 1f, 0f)
+        Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+
+        // 1. Dynamic Sky Dome
+        skyShader?.let { ss ->
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+            GLES20.glDisable(GLES20.GL_CULL_FACE)
+            ss.use()
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, camX, camY, camZ)
+            Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+            GLES20.glUniformMatrix4fv(ss.uniform("uMVP"), 1, false, mvpMatrix, 0)
+            GLES20.glUniform3f(ss.uniform("uTopColor"), topR, topG, topB)
+            GLES20.glUniform3f(ss.uniform("uHorizonColor"), horR, horG, horB)
+            GLES20.glUniform3f(ss.uniform("uBottomColor"), grdAmbR, grdAmbG, grdAmbB)
+            GLES20.glUniform3f(ss.uniform("uSunDir"), lightDirX, lightDirY, lightDirZ)
+            GLES20.glUniform3f(ss.uniform("uSunDiscColor"), if (nightFactor > 0.6f) 0.85f else 1.0f, if (nightFactor > 0.6f) 0.9f else 0.92f, if (nightFactor > 0.6f) 1.0f else 0.62f)
+            GLES20.glUniform1f(ss.uniform("uTime"), sim.elapsedTime)
+            wm.skyDomeMesh.draw(ss.attr("aPos"), -1, -1, -1)
+            GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+            GLES20.glEnable(GLES20.GL_CULL_FACE)
+        }
+
+        // 2. Bind Textured World Lit Shader
+        ws.use()
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glUniform1i(uTex, 0)
+        GLES20.glUniform3f(uCamPos, camX, camY, camZ)
+        GLES20.glUniform3f(uSunDir, lightDirX, lightDirY, lightDirZ)
+        GLES20.glUniform3f(uSunColor, sunR, sunG, sunB)
+        GLES20.glUniform3f(uSkyAmbient, skyAmbR, skyAmbG, skyAmbB)
+        GLES20.glUniform3f(uGroundAmbient, grdAmbR, grdAmbG, grdAmbB)
+        GLES20.glUniform3f(uFogColor, horR, horG, horB)
+        GLES20.glUniform1f(uFogDensity, sim.settings.graphicsQuality.fogDensity * (if (isGarage) 0.30f else 1f))
+        GLES20.glUniform1f(uNightFactor, if (isGarage) 0.22f else nightFactor)
+        GLES20.glUniform1f(uAlpha, 1f)
+        GLES20.glUniform1f(uTintAmount, 0f)
+        GLES20.glUniform2f(uTexScroll, 0f, 0f)
+
+        val activeVeh = sim.worldVehicles.getOrNull(sim.activeVehicleIndex)
+        val hlOn = !isGarage && sim.inVehicle && activeVeh != null && (sim.headlightsToggle || nightFactor > 0.45f)
+        GLES20.glUniform1f(uHeadlightOn, if (hlOn) 1f else 0f)
+        if (hlOn && activeVeh != null) {
+            val fx = sin(activeVeh.yaw); val fz = cos(activeVeh.yaw)
+            GLES20.glUniform3f(uHeadlightPos, activeVeh.x + fx * 1.1f, activeVeh.y + 1.0f, activeVeh.z + fz * 1.1f)
+            GLES20.glUniform3f(uHeadlightDir, fx, -0.14f, fz)
+        }
+
+        if (isGarage) {
+            drawGarageShowcase(em, wm, tx)
+            return
+        }
+
+        // 3. Textured Static Open World Batches!
+        Matrix.setIdentityM(modelMatrix, 0)
+        setModelAndMVP(modelMatrix)
+
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        // Terrain grass/dirt/rock texture
+        bindTex(tx.terrainTex, 0.085f)
+        wm.terrainMesh.draw(aPos, aNormal, aColor, aMat)
+        // Crisp asphalt aggregate road texture
+        bindTex(tx.asphaltTex, 0.16f)
+        wm.roadsMesh.draw(aPos, aNormal, aColor, aMat)
+        val quality = sim.settings.graphicsQuality
+        val streamer = chunks ?: ChunkStreamer(if (quality.drawDistance < 250f) 12 else 20).also { chunks = it }
+        streamer.update(camX, camZ, quality.drawDistance + 100f)
+        bindTex(tx.terrainTex, 0.085f)
+        streamer.loaded.values.forEach { it.terrain.draw(aPos, aNormal, aColor, aMat) }
+        bindTex(tx.asphaltTex, 0.16f)
+        streamer.loaded.values.forEach { it.roads.draw(aPos, aNormal, aColor, aMat) }
+        bindTex(tx.waterTex, 0.06f, 0f, sim.elapsedTime * 0.08f)
+        streamer.loaded.values.forEach { it.water.draw(aPos, aNormal, aColor, aMat) }
+        GLES20.glUniform2f(uTexScroll, 0f, 0f)
+        bindNoTex(tx.whiteTex)
+        streamer.loaded.values.forEach { it.trees.draw(aPos, aNormal, aColor, aMat) }
+        // Animated scrolling turquoise water ripple texture
+        bindTex(tx.waterTex, 0.06f, 0f, sim.elapsedTime * 0.08f)
+        wm.waterMesh.draw(aPos, aNormal, aColor, aMat)
+        GLES20.glUniform2f(uTexScroll, 0f, 0f)
+        // Lush branching organic trees & palms
+        bindNoTex(tx.whiteTex)
+        wm.foliageMesh.draw(aPos, aNormal, aColor, aMat)
+        GLES20.glEnable(GLES20.GL_CULL_FACE)
+
+        // Reflective glass skyscrapers with lit apartment/office windows!
+        bindTex(tx.skyscraperTex, 0.055f)
+        wm.skyscrapersMesh.draw(aPos, aNormal, aColor, aMat)
+        // Sandstone India Gate & temple masonry!
+        bindTex(tx.sandstoneTex, 0.14f)
+        wm.monumentMesh.draw(aPos, aNormal, aColor, aMat)
+        // Village stucco plaster houses & market stalls!
+        bindTex(tx.villageWallTex, 0.16f)
+        wm.villageMesh.draw(aPos, aNormal, aColor, aMat)
+        // Weathered concrete bridges, flyover & fuel stations!
+        bindTex(tx.concreteTex, 0.14f)
+        wm.concreteMesh.draw(aPos, aNormal, aColor, aMat)
+
+        bindNoTex(tx.whiteTex)
+        wm.propsEmissiveMesh.draw(aPos, aNormal, aColor, aMat)
+
+        // 4. Dynamic Traffic Signal Lamps
+        val xRed = sim.trafficSignalPhase in 7f..10f || sim.trafficSignalPhase in 15f..18f
+        for (sig in WorldData.SIGNALS) {
+            val isRed = if (sig.axisX) xRed else !xRed
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, sig.x + 1.2f, if (isRed) 6.55f else 5.45f, sig.z + 7.2f)
+            setModelAndMVP(modelMatrix)
+            if (isRed) setTint(0xFF2B2B, 1f) else setTint(0x2EFF5E, 1f)
+            wm.signalLampMesh.draw(aPos, aNormal, aColor, aMat)
+        }
+        setTint(0xFFFFFF, 0f)
+
+        // 5. Sky Airplane & Helicopter
+        val planeA = sim.elapsedTime * 0.14f
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, cos(planeA) * 95f, 54f, sin(planeA) * 95f - 20f)
+        Matrix.rotateM(modelMatrix, 0, Math.toDegrees((-planeA).toDouble()).toFloat(), 0f, 1f, 0f)
+        Matrix.rotateM(modelMatrix, 0, 14f, 0f, 0f, 1f)
+        setModelAndMVP(modelMatrix)
+        wm.airplaneMesh.draw(aPos, aNormal, aColor, aMat)
+
+        val heliA = -sim.elapsedTime * 0.24f + 1.6f
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, 45f + cos(heliA) * 48f, 34f + sin(sim.elapsedTime * 1.4f) * 1.6f, -35f + sin(heliA) * 48f)
+        Matrix.rotateM(modelMatrix, 0, Math.toDegrees((-heliA + PI).toDouble()).toFloat(), 0f, 1f, 0f)
+        setModelAndMVP(modelMatrix)
+        wm.helicopterMesh.draw(aPos, aNormal, aColor, aMat)
+
+        // 6. Collectible Coins & Active Mission Checkpoint
+        for (i in WorldData.COINS.indices) {
+            if (i in sim.collectedCoins) continue
+            val c = WorldData.COINS[i]
+            val cy = WorldData.getDriveHeight(c.x, c.z) + 1.25f + sin(sim.elapsedTime * 3.2f + i) * 0.25f
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, c.x, cy, c.z)
+            Matrix.rotateM(modelMatrix, 0, (sim.elapsedTime * 110f + i * 30f) % 360f, 0f, 1f, 0f)
+            setModelAndMVP(modelMatrix)
+            wm.coinMesh.draw(aPos, aNormal, aColor, aMat)
+        }
+
+        val m = sim.activeMission
+        if (m != null && sim.checkpointIdx < m.checkpoints.size) {
+            val cp = m.checkpoints[sim.checkpointIdx]
+            val cy = WorldData.getDriveHeight(cp.x, cp.z) + 0.1f + sin(sim.elapsedTime * 4f) * 0.25f
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, cp.x, cy, cp.z)
+            Matrix.rotateM(modelMatrix, 0, sim.elapsedTime * 45f, 0f, 1f, 0f)
+            setModelAndMVP(modelMatrix)
+            GLES20.glDisable(GLES20.GL_CULL_FACE)
+            wm.checkpointMesh.draw(aPos, aNormal, aColor, aMat)
+            GLES20.glEnable(GLES20.GL_CULL_FACE)
+        }
+
+        // 7. Drivable World Vehicles (smooth clearcoat metallic shading!)
+        for ((idx, v) in sim.worldVehicles.withIndex()) {
+            val isPlayerRiding = sim.inVehicle && idx == sim.activeVehicleIndex
+            drawVehicle(
+                em, v.spec.style, v.x, v.y, v.z,
+                v.yaw, v.pitch, v.roll, v.steerAngle, v.wheelSpin,
+                v.colorHex, isPlayerRiding && v.spec.category == VehicleCategory.BIKE
+            )
+        }
+
+        // 8. Autonomous Indian Traffic Pool
+        val tCount = sim.traffic.size
+        for (i in 0 until tCount) {
+            if (!sim.trafficActive(i)) continue
+            val t = sim.traffic[i]
+            drawVehicle(
+                em, t.style, t.x, t.y, t.z,
+                t.yaw, 0f, 0f, 0f, t.wheelSpin,
+                t.colorHex, t.style == VehicleStyle.STREET_BIKE || t.style == VehicleStyle.SCOOTER
+            )
+        }
+
+        // 9. Autonomous Animated Sidewalk Pedestrians (smooth human models!)
+        for (ped in sim.pedestrians) {
+            drawHuman(
+                em.pedTorsoHead, em.pedArm, em.pedLeg,
+                ped.x, ped.y, ped.z, ped.yaw,
+                sin(ped.walkCycle) * 28f, ped.shirtColorHex
+            )
+        }
+
+        // 10. Animated On-Foot Player Character
+        if (!sim.inVehicle) {
+            val swing = sin(sim.playerWalkCycle) * (if (sim.playerMoveSpeed > 0.4f) 34f else 0f)
+            drawHuman(em.playerTorsoHead, em.playerArm, em.playerLeg, sim.playerX, sim.playerY, sim.playerZ, sim.playerYaw, swing, 0x171B22)
+        }
+
+        // 11. Soft Ground Contact Shadows under every bike, car, truck, player & pedestrian!
+        drawAllContactShadows(wm, tx, tCount, nightFactor)
+    }
+
+    private fun drawAllContactShadows(wm: WorldMeshes, tx: TextureLibrary, tCount: Int, nightFactor: Float) {
+        val ss = shadowShader ?: return
+        val strength = (0.62f * (1f - nightFactor * 0.45f)).coerceIn(0.2f, 0.7f)
+        ss.use()
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glDepthMask(false)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tx.shadowTex)
+        GLES20.glUniform1i(ss.uniform("uTex"), 0)
+        GLES20.glUniform1f(ss.uniform("uStrength"), strength)
+
+        val suMVP = ss.uniform("uMVP")
+        val saPos = ss.attr("aPos")
+        val saUV = ss.attr("aUV")
+
+        fun stampShadow(x: Float, y: Float, z: Float, yawRad: Float, sx: Float, sz: Float) {
+            val gy = WorldData.getDriveHeight(x, z) + 0.08f
+            val lift = (y - gy).coerceAtLeast(0f)
+            if (lift > 6f) return
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, x, gy, z)
+            Matrix.rotateM(modelMatrix, 0, Math.toDegrees(yawRad.toDouble()).toFloat(), 0f, 1f, 0f)
+            Matrix.scaleM(modelMatrix, 0, sx, 1f, sz)
+            Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+            GLES20.glUniformMatrix4fv(suMVP, 1, false, mvpMatrix, 0)
+            wm.shadowQuad.draw(saPos, saUV)
+        }
+
+        for (v in sim.worldVehicles) {
+            val sx = if (v.spec.category == VehicleCategory.BIKE) 1.15f else v.spec.width * 1.25f
+            val sz = v.spec.length * 1.18f
+            stampShadow(v.x, v.y, v.z, v.yaw, sx, sz)
+        }
+        for (i in 0 until tCount) {
+            if (!sim.trafficActive(i)) continue
+            val t = sim.traffic[i]
+            stampShadow(t.x, t.y, t.z, t.yaw, t.width * 1.28f, t.length * 1.16f)
+        }
+        for (ped in sim.pedestrians) {
+            stampShadow(ped.x, ped.y, ped.z, ped.yaw, 0.95f, 0.95f)
+        }
+        if (!sim.inVehicle) {
+            stampShadow(sim.playerX, sim.playerY, sim.playerZ, sim.playerYaw, 1.05f, 1.05f)
+        }
+
+        GLES20.glDepthMask(true)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glEnable(GLES20.GL_CULL_FACE)
+    }
+
+    private fun drawGarageShowcase(em: EntityMeshes, wm: WorldMeshes, tx: TextureLibrary) {
+        bindNoTex(tx.whiteTex)
+        Matrix.setIdentityM(modelMatrix, 0)
+        setModelAndMVP(modelMatrix)
+        setTint(0xFFFFFF, 0f)
+        wm.garagePlatformMesh.draw(aPos, aNormal, aColor, aMat)
+
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, 0f, -0.05f, 0f)
+        Matrix.scaleM(modelMatrix, 0, 0.92f, 0.08f, 0.92f)
+        setModelAndMVP(modelMatrix)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        wm.checkpointMesh.draw(aPos, aNormal, aColor, aMat)
+        GLES20.glEnable(GLES20.GL_CULL_FACE)
+
+        drawVehicle(
+            em, sim.showcaseSpec.style, 0f, 0.02f, 0f,
+            sim.showcaseYaw, 0f, 0f, 8f, 0f, sim.showcaseColorHex, false
+        )
+
+        // Contact shadow on turntable!
+        shadowShader?.let { ss ->
+            ss.use()
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glDepthMask(false)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tx.shadowTex)
+            GLES20.glUniform1i(ss.uniform("uTex"), 0)
+            GLES20.glUniform1f(ss.uniform("uStrength"), 0.72f)
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, 0f, 0.03f, 0f)
+            Matrix.rotateM(modelMatrix, 0, Math.toDegrees(sim.showcaseYaw.toDouble()).toFloat(), 0f, 1f, 0f)
+            val sx = if (sim.showcaseSpec.category == VehicleCategory.BIKE) 1.35f else sim.showcaseSpec.width * 1.3f
+            Matrix.scaleM(modelMatrix, 0, sx, 1f, sim.showcaseSpec.length * 1.22f)
+            Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+            GLES20.glUniformMatrix4fv(ss.uniform("uMVP"), 1, false, mvpMatrix, 0)
+            wm.shadowQuad.draw(ss.attr("aPos"), ss.attr("aUV"))
+            GLES20.glDepthMask(true)
+            GLES20.glDisable(GLES20.GL_BLEND)
+        }
+    }
+
+    private fun drawVehicle(
+        em: EntityMeshes, style: VehicleStyle,
+        x: Float, y: Float, z: Float,
+        yawRad: Float, pitchDeg: Float, rollDeg: Float,
+        steerDeg: Float, wheelSpinRad: Float,
+        colorHex: Int, drawRider: Boolean
+    ) {
+        val ms = em.vehicles[style] ?: return
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, x, y, z)
+        Matrix.rotateM(modelMatrix, 0, Math.toDegrees(yawRad.toDouble()).toFloat(), 0f, 1f, 0f)
+        if (rollDeg != 0f) Matrix.rotateM(modelMatrix, 0, rollDeg, 0f, 0f, 1f)
+        if (pitchDeg != 0f) Matrix.rotateM(modelMatrix, 0, pitchDeg, 1f, 0f, 0f)
+
+        setModelAndMVP(modelMatrix)
+        setTint(colorHex, 1f)
+        ms.body.draw(aPos, aNormal, aColor, aMat)
+        setTint(0xFFFFFF, 0f)
+
+        if (drawRider) em.riderOnBike.draw(aPos, aNormal, aColor, aMat)
+
+        val spinDeg = Math.toDegrees(wheelSpinRad.toDouble()).toFloat()
+        for ((wIdx, pos) in ms.wheelPositions.withIndex()) {
+            Matrix.setIdentityM(childMatrix, 0)
+            Matrix.translateM(childMatrix, 0, pos.first, pos.second, pos.third)
+            if (wIdx in ms.frontWheelSteerIndices && steerDeg != 0f) {
+                Matrix.rotateM(childMatrix, 0, -steerDeg, 0f, 1f, 0f)
+            }
+            Matrix.rotateM(childMatrix, 0, spinDeg, 1f, 0f, 0f)
+            Matrix.multiplyMM(wheelMatrix, 0, modelMatrix, 0, childMatrix, 0)
+            setModelAndMVP(wheelMatrix)
+            ms.wheel.draw(aPos, aNormal, aColor, aMat)
+        }
+    }
+
+    private fun drawHuman(
+        torsoMesh: GpuMesh, armMesh: GpuMesh, legMesh: GpuMesh,
+        x: Float, y: Float, z: Float, yawRad: Float, swingDeg: Float, shirtHex: Int
+    ) {
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, x, y, z)
+        Matrix.rotateM(modelMatrix, 0, Math.toDegrees(yawRad.toDouble()).toFloat(), 0f, 1f, 0f)
+        setModelAndMVP(modelMatrix)
+        setTint(shirtHex, 1f)
+        torsoMesh.draw(aPos, aNormal, aColor, aMat)
+        drawLimb(armMesh, -0.26f, 1.38f, 0f, swingDeg)
+        drawLimb(armMesh, 0.26f, 1.38f, 0f, -swingDeg)
+        setTint(0xFFFFFF, 0f)
+        drawLimb(legMesh, -0.11f, 0.80f, 0f, -swingDeg)
+        drawLimb(legMesh, 0.11f, 0.80f, 0f, swingDeg)
+    }
+
+    private fun drawLimb(mesh: GpuMesh, ox: Float, oy: Float, oz: Float, angleDeg: Float) {
+        Matrix.setIdentityM(childMatrix, 0)
+        Matrix.translateM(childMatrix, 0, ox, oy, oz)
+        Matrix.rotateM(childMatrix, 0, angleDeg, 1f, 0f, 0f)
+        Matrix.multiplyMM(wheelMatrix, 0, modelMatrix, 0, childMatrix, 0)
+        setModelAndMVP(wheelMatrix)
+        mesh.draw(aPos, aNormal, aColor, aMat)
+    }
+
+    private fun bindTex(texId: Int, scale: Float, scrollU: Float = 0f, scrollV: Float = 0f) {
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+        GLES20.glUniform1f(uUseTex, 1f)
+        GLES20.glUniform1f(uTexScale, scale)
+        GLES20.glUniform2f(uTexScroll, scrollU, scrollV)
+    }
+
+    private fun bindNoTex(whiteTex: Int) {
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, whiteTex)
+        GLES20.glUniform1f(uUseTex, 0f)
+    }
+
+    private fun setModelAndMVP(m: FloatArray) {
+        GLES20.glUniformMatrix4fv(uModel, 1, false, m, 0)
+        Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, m, 0)
+        GLES20.glUniformMatrix4fv(uMVP, 1, false, mvpMatrix, 0)
+    }
+
+    private fun setTint(hex: Int, amount: Float) {
+        val r = ((hex shr 16) and 0xFF) / 255f
+        val g = ((hex shr 8) and 0xFF) / 255f
+        val b = (hex and 0xFF) / 255f
+        GLES20.glUniform3f(uTintColor, r, g, b)
+        GLES20.glUniform1f(uTintAmount, amount)
+    }
+
+    private fun mix(a: Float, b: Float, t: Float): Float = a + (b - a) * t.coerceIn(0f, 1f)
+}
