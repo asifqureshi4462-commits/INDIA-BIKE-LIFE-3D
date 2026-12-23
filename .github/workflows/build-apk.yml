@@ -16,7 +16,7 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Project ZIP extract karo
+      - name: Project tayyar karo
         run: |
           mkdir -p work
           ZIP=$(ls *.zip 2>/dev/null | head -n 1)
@@ -27,10 +27,28 @@ jobs:
           fi
           SETTINGS=$(find work -name settings.gradle.kts | head -n 1)
           if [ -z "$SETTINGS" ]; then
-            echo "Project nahi mila. ZIP repo ke root mein upload karo."
+            echo "settings.gradle.kts nahi mila"
             exit 1
           fi
-          echo "PROJECT_DIR=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
+          DIR=$(dirname "$SETTINGS")
+          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+
+          [ -f "$DIR/.env.example" ] || echo "# placeholder" > "$DIR/.env.example"
+
+          MISSING=0
+          for F in app/build.gradle.kts gradle/libs.versions.toml \
+            gradle/wrapper/gradle-wrapper.jar gradlew \
+            app/src/main/AndroidManifest.xml \
+            app/src/main/res/values/strings.xml \
+            app/src/main/java/com/example/MainActivity.kt \
+            app/src/main/java/com/example/game/world/Town.kt \
+            app/src/main/java/com/example/game/gl/ChunkStreamer.kt; do
+            if [ ! -f "$DIR/$F" ]; then
+              echo "MISSING FILE: $F"
+              MISSING=1
+            fi
+          done
+          exit $MISSING
 
       - name: Android SDK setup
         run: |
@@ -49,17 +67,7 @@ jobs:
       - name: APK build
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
-        run: bash ./gradlew assembleDebug --no-configuration-cache 2>&1 | tee build.log
-
-      - name: Error summary
-        if: failure()
-        run: |
-          LOG="$PROJECT_DIR/build.log"
-          [ -f "$LOG" ] || exit 0
-          echo "===== CODE ERRORS ====="
-          grep -E "^e: " "$LOG" | head -n 30 || true
-          echo "===== WHAT WENT WRONG ====="
-          grep -A 15 "What went wrong" "$LOG" | head -n 40 || true
+        run: bash ./gradlew assembleDebug --no-configuration-cache --continue
 
       - name: APK upload
         uses: actions/upload-artifact@v4
