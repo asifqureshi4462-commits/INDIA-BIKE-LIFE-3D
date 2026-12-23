@@ -48,7 +48,18 @@ jobs:
 
       - name: APK build
         working-directory: ${{ env.PROJECT_DIR }}
-        run: bash ./gradlew assembleDebug --no-configuration-cache --stacktrace
+        shell: bash
+        run: bash ./gradlew assembleDebug --no-configuration-cache 2>&1 | tee build.log
+
+      - name: Error summary
+        if: failure()
+        run: |
+          LOG="$PROJECT_DIR/build.log"
+          [ -f "$LOG" ] || exit 0
+          echo "===== CODE ERRORS ====="
+          grep -E "^e: " "$LOG" | head -n 30 || true
+          echo "===== WHAT WENT WRONG ====="
+          grep -A 15 "What went wrong" "$LOG" | head -n 40 || true
 
       - name: APK upload
         uses: actions/upload-artifact@v4
