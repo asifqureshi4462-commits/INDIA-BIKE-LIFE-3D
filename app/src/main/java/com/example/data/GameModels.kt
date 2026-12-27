@@ -189,7 +189,29 @@ object VehicleCatalog {
             engineBasePitch = 165f
         ),
 
-        // === 5 OTHER DRIVABLE VEHICLES ===
+        // === 6 OTHER DRIVABLE VEHICLES ===
+        VehicleSpec(
+            id = "car_auto",
+            name = "Desi Auto Rickshaw",
+            category = VehicleCategory.CAR,
+            style = VehicleStyle.AUTO_RICKSHAW,
+            subtitle = "Iconic Indian three-wheeler city king",
+            price = 0,
+            unlockedByDefault = true,
+            topSpeedKmh = 78f,
+            acceleration = 10.5f,
+            braking = 17f,
+            handling = 2.85f,
+            leanMaxDeg = 0f,
+            mass = 420f,
+            defaultColorHex = 0x138808,
+            accentColorHex = 0xF5C400,
+            length = 2.65f,
+            width = 1.38f,
+            wheelRadius = 0.24f,
+            seatHeight = 0.72f,
+            engineBasePitch = 74f
+        ),
         VehicleSpec(
             id = "car_sedan",
             name = "Verna City Sedan",
@@ -304,7 +326,8 @@ object VehicleCatalog {
 
     val BIKES: List<VehicleSpec> get() = ALL.filter { it.category == VehicleCategory.BIKE }
     val CARS: List<VehicleSpec> get() = ALL.filter { it.category == VehicleCategory.CAR }
-    fun byId(id: String): VehicleSpec = ALL.find { it.id == id } ?: ALL[1]
+    fun byId(id: String): VehicleSpec =
+        ALL.find { it.id == id } ?: ALL.find { it.id == "bike_sports" } ?: ALL.first()
 }
 
 enum class MissionType {
@@ -391,10 +414,29 @@ object MissionCatalog {
             recommendedVehicleId = "bike_super",
             checkpoints = listOf(
                 MissionPoint(75f, -75f, "Base Gate"),
-                MissionPoint(110f, -108f, "Lower Switchback"),
-                MissionPoint(145f, -135f, "Ridge Curve"),
-                MissionPoint(108f, -162f, "Cliff Pass"),
-                MissionPoint(52f, -168f, "Waterfall View")
+                MissionPoint(96f, -96f, "Lower Switchback"),
+                MissionPoint(118f, -118f, "Mid Ridge"),
+                MissionPoint(132f, -138f, "Cliff Bend"),
+                MissionPoint(105f, -158f, "Upper Pass"),
+                MissionPoint(62f, -165f, "Waterfall View")
+            )
+        ),
+        MissionDef(
+            id = "m_town_express",
+            title = "Highway Town Run",
+            type = MissionType.DELIVERY,
+            description = "Cruise east along the open highway all the way to the Highway Town Bus Stand.",
+            zoneLabel = "Highway Town",
+            timeLimitSec = 75f,
+            rewardCoins = 1750,
+            recommendedVehicleId = "bike_cruiser",
+            checkpoints = listOf(
+                MissionPoint(110f, 0f, "City Exit"),
+                MissionPoint(260f, 0f, "Open Highway"),
+                MissionPoint(435f, 0f, "Town Entry"),
+                MissionPoint(560f, 0f, "Town Crossing"),
+                MissionPoint(675f, 24f, "Bus Stand Lane"),
+                MissionPoint(650f, 45f, "Town Bus Stand")
             )
         ),
         MissionDef(
