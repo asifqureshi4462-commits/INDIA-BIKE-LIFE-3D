@@ -30,6 +30,24 @@ class GameRenderer(
     private val onLoadProgress: (Float, String) -> Unit = { _, _ -> }
 ) : GLSurfaceView.Renderer {
 
+    private class GlbWheelGpu(
+        val mesh: GpuMesh,
+        val posX: Float,
+        val posY: Float,
+        val posZ: Float,
+        val isFront: Boolean
+    )
+
+    private class GlbVehicleGpu(
+        val body: GpuMesh,
+        val wheels: List<GlbWheelGpu>
+    ) {
+        fun delete() {
+            body.delete()
+            wheels.forEach { it.mesh.delete() }
+        }
+    }
+
     private var worldShader: ShaderProgram? = null
     private var skyShader: ShaderProgram? = null
     private var shadowShader: ShaderProgram? = null
@@ -38,7 +56,7 @@ class GameRenderer(
     private var entityMeshes: EntityMeshes? = null
 
     // Real GLB 3D models loaded from app/src/main/assets/models/
-    private var glbVehicles: Map<VehicleStyle, GpuMesh> = emptyMap()
+    private var glbVehicles: Map<VehicleStyle, GlbVehicleGpu> = emptyMap()
     private var glbPlayer: GpuMesh? = null
     private var builtLowQuality = false
 
@@ -50,7 +68,7 @@ class GameRenderer(
     @Volatile private var pendingBitmaps: TextureBitmaps? = null
     @Volatile private var pendingWorldCpu: CpuWorldMeshes? = null
     @Volatile private var pendingEntityCpu: CpuEntityMeshes? = null
-    @Volatile private var pendingGlbVehiclesCpu: Map<VehicleStyle, CpuMeshData>? = null
+    @Volatile private var pendingGlbVehiclesCpu: Map<VehicleStyle, GlbVehicleParts>? = null
     @Volatile private var pendingGlbPlayerCpu: CpuMeshData? = null
     @Volatile private var glbUploaded = false
     @Volatile private var loaderThread: Thread? = null
@@ -127,8 +145,8 @@ class GameRenderer(
             if (released || Thread.currentThread().isInterrupted) return@Thread
             pendingEntityCpu = entityCpu
 
-            // Auto-scan app/src/main/assets/models/ for ANY .glb filenames!
-            val glbMap = HashMap<VehicleStyle, CpuMeshData>()
+            // Auto-scan app/src/main/assets/models/ for ANY .glb filenames (including man-slim.glb!)
+            val glbMap = HashMap<VehicleStyle, GlbVehicleParts>()
             var playerGlb: CpuMeshData? = null
             var diagMsg: String? = null
 
@@ -151,13 +169,17 @@ class GameRenderer(
                         val lower = fileName.lowercase()
                         val fullPath = "models/$fileName"
 
-                        val isPlayer = listOf("char", "player", "human", "man", "lion", "hero", "rider")
-                            .any { lower.contains(it) }
+                        val isPlayer = lower == "man-slim.glb" || listOf(
+                            "char", "player", "human", "man", "lion", "hero", "rider"
+                        ).any { lower.contains(it) }
                         if (isPlayer && playerGlb == null) {
-                            val res = GlbLoader.loadFromAssetsDetailed(am, fullPath, null, PLAYER_GLB_YAW_FIX, preferLod1 = true)
+                            val res = GlbLoader.loadFromAssetsDetailed(
+                                am, fullPath, null, PLAYER_GLB_YAW_FIX,
+                                preferLod1 = true, splitWheels = false
+                            )
                             if (res.mesh != null) {
                                 playerGlb = scaleHeightIfNeeded(res.mesh, 1.78f)
-                                loadedNames.add(fileName)
+                                loadedNames.add("$fileName→PLAYER")
                             } else {
                                 errors.add(res.status)
                             }
@@ -169,11 +191,14 @@ class GameRenderer(
                         if (targetStyle != null && targetStyle !in glbMap) {
                             val targetLen = defaultTargetLength(targetStyle)
                             val yawFix = GLB_YAW_FIX[targetStyle] ?: 0f
-                            val res = GlbLoader.loadFromAssetsDetailed(am, fullPath, targetLen, yawFix, preferLod1 = true)
-                            if (res.mesh != null) {
-                                glbMap[targetStyle] = res.mesh
-                                val texFlag = if (res.usesTextures) " (no tex UV)" else ""
-                                loadedNames.add("$fileName→${targetStyle.name}$texFlag")
+                            val res = GlbLoader.loadFromAssetsDetailed(
+                                am, fullPath, targetLen, yawFix,
+                                preferLod1 = true, splitWheels = true
+                            )
+                            val parts = res.parts
+                            if (parts != null) {
+                                glbMap[targetStyle] = parts
+                                loadedNames.add("$fileName (${parts.wheels.size}w)")
                             } else {
                                 errors.add(res.status)
                             }
@@ -181,7 +206,7 @@ class GameRenderer(
                     }
 
                     diagMsg = when {
-                        loadedNames.isNotEmpty() -> "GLB loaded: ${loadedNames.joinToString(", ")}"
+                        loadedNames.isNotEmpty() -> "GLB: ${loadedNames.joinToString(", ")}"
                         errors.isNotEmpty() -> "GLB error: ${errors.first()}"
                         else -> "GLB skipped (check names in assets/models/)"
                     }
@@ -233,7 +258,6 @@ class GameRenderer(
         VehicleStyle.TRUCK -> 7.60f
     }
 
-    /** Scales a character GLB proportionally so its total height is ~1.78 m standing on Y=0. */
     private fun scaleHeightIfNeeded(mesh: CpuMeshData, targetHeight: Float): CpuMeshData {
         val d = mesh.data
         val stride = GpuMesh.FLOATS_PER_VERTEX
@@ -287,7 +311,6 @@ class GameRenderer(
         glbPlayer?.delete(); glbPlayer = null
     }
 
-    /** Safe to call from UI thread when Activity/Composable disposes */
     fun release() {
         released = true
         loaderThread?.interrupt()
@@ -356,7 +379,14 @@ class GameRenderer(
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
             if (cpuGlb != null) {
                 pendingGlbVehiclesCpu = null
-                glbVehicles = cpuGlb.mapValues { it.value.upload() }
+                glbVehicles = cpuGlb.mapValues { (_, parts) ->
+                    GlbVehicleGpu(
+                        body = parts.body.upload(),
+                        wheels = parts.wheels.map { w ->
+                            GlbWheelGpu(w.mesh.upload(), w.posX, w.posY, w.posZ, w.isFront)
+                        }
+                    )
+                }
                 pendingGlbPlayerCpu?.let { p ->
                     pendingGlbPlayerCpu = null
                     glbPlayer = p.upload()
@@ -371,7 +401,6 @@ class GameRenderer(
             return
         }
 
-        // Surface GLB scan result right on the HUD the first time the player taps PLAY
         if (!glbToastShown && sim.mode == SimMode.PLAYING && glbDiagnosticMsg != null) {
             glbToastShown = true
             sim.listener?.onToast(glbDiagnosticMsg!!)
@@ -395,17 +424,18 @@ class GameRenderer(
             chunks = null
         }
 
+        val isGarage = sim.mode == SimMode.GARAGE_SHOWCASE
         val aspect = viewportW.toFloat() / viewportH.toFloat()
         val speedFov = if (sim.mode == SimMode.PLAYING && sim.inVehicle) sim.snapshot.speedRatio * 10f else 0f
-        Matrix.perspectiveM(projMatrix, 0, 56f + speedFov, aspect, 0.35f, quality.drawDistance + 160f)
+        Matrix.perspectiveM(projMatrix, 0, 56f + speedFov, aspect, 0.25f, quality.drawDistance + 160f)
 
         val dayP = sim.dayProgress
         val sunAngle = (dayP - 0.25f) * (2f * PI.toFloat())
         val sunY = sin(sunAngle)
         val sunX = cos(sunAngle) * 0.75f
         val sunZ = -0.45f
-        val nightFactor = ((-sunY + 0.12f) / 0.45f).coerceIn(0f, 1f)
-        val sunsetFactor = (1f - abs(sunY) / 0.28f).coerceIn(0f, 1f)
+        val nightFactor = if (isGarage) 0f else ((-sunY + 0.12f) / 0.45f).coerceIn(0f, 1f)
+        val sunsetFactor = if (isGarage) 0f else (1f - abs(sunY) / 0.28f).coerceIn(0f, 1f)
 
         val topR = mix(mix(0.10f, 0.26f, sunsetFactor), 0.04f, nightFactor)
         val topG = mix(mix(0.46f, 0.22f, sunsetFactor), 0.07f, nightFactor)
@@ -414,22 +444,22 @@ class GameRenderer(
         val horG = mix(mix(0.82f, 0.54f, sunsetFactor), 0.10f, nightFactor)
         val horB = mix(mix(0.93f, 0.34f, sunsetFactor), 0.19f, nightFactor)
 
-        val sunR = mix(mix(1.0f, 1.0f, sunsetFactor), 0.38f, nightFactor)
-        val sunG = mix(mix(0.95f, 0.64f, sunsetFactor), 0.46f, nightFactor)
-        val sunB = mix(mix(0.86f, 0.40f, sunsetFactor), 0.70f, nightFactor)
+        val sunR = if (isGarage) 1.0f else mix(mix(1.0f, 1.0f, sunsetFactor), 0.38f, nightFactor)
+        val sunG = if (isGarage) 0.98f else mix(mix(0.95f, 0.64f, sunsetFactor), 0.46f, nightFactor)
+        val sunB = if (isGarage) 0.94f else mix(mix(0.86f, 0.40f, sunsetFactor), 0.70f, nightFactor)
 
-        val skyAmbR = mix(0.56f, 0.14f, nightFactor)
-        val skyAmbG = mix(0.67f, 0.19f, nightFactor)
-        val skyAmbB = mix(0.80f, 0.32f, nightFactor)
-        val grdAmbR = mix(0.32f, 0.07f, nightFactor)
-        val grdAmbG = mix(0.29f, 0.08f, nightFactor)
-        val grdAmbB = mix(0.24f, 0.11f, nightFactor)
+        // Bright studio showroom lighting inside Garage so dark GLB bikes gleam clearly!
+        val skyAmbR = if (isGarage) 0.85f else mix(0.56f, 0.14f, nightFactor)
+        val skyAmbG = if (isGarage) 0.89f else mix(0.67f, 0.19f, nightFactor)
+        val skyAmbB = if (isGarage) 0.95f else mix(0.80f, 0.32f, nightFactor)
+        val grdAmbR = if (isGarage) 0.50f else mix(0.32f, 0.07f, nightFactor)
+        val grdAmbG = if (isGarage) 0.52f else mix(0.29f, 0.08f, nightFactor)
+        val grdAmbB = if (isGarage) 0.56f else mix(0.24f, 0.11f, nightFactor)
 
-        val lightDirX = if (nightFactor > 0.7f) -sunX else sunX
-        val lightDirY = if (nightFactor > 0.7f) 0.62f else sunY.coerceAtLeast(0.16f)
-        val lightDirZ = sunZ
+        val lightDirX = if (isGarage) 0.45f else if (nightFactor > 0.7f) -sunX else sunX
+        val lightDirY = if (isGarage) 0.78f else if (nightFactor > 0.7f) 0.62f else sunY.coerceAtLeast(0.16f)
+        val lightDirZ = if (isGarage) 0.85f else sunZ
 
-        val isGarage = sim.mode == SimMode.GARAGE_SHOWCASE
         val camX: Float; val camY: Float; val camZ: Float
         val lookX: Float; val lookY: Float; val lookZ: Float
         if (isGarage) {
@@ -481,8 +511,8 @@ class GameRenderer(
         GLES20.glUniform3f(uSkyAmbient, skyAmbR, skyAmbG, skyAmbB)
         GLES20.glUniform3f(uGroundAmbient, grdAmbR, grdAmbG, grdAmbB)
         GLES20.glUniform3f(uFogColor, horR, horG, horB)
-        GLES20.glUniform1f(uFogDensity, quality.fogDensity * (if (isGarage) 0.30f else 1f))
-        GLES20.glUniform1f(uNightFactor, if (isGarage) 0.22f else nightFactor)
+        GLES20.glUniform1f(uFogDensity, quality.fogDensity * (if (isGarage) 0.22f else 1f))
+        GLES20.glUniform1f(uNightFactor, nightFactor)
         GLES20.glUniform1f(uAlpha, 1f)
         GLES20.glUniform1f(uTintAmount, 0f)
         GLES20.glUniform2f(uTexScroll, 0f, 0f)
@@ -601,13 +631,15 @@ class GameRenderer(
             GLES20.glEnable(GLES20.GL_CULL_FACE)
         }
 
-        // 7. Drivable World Vehicles
+        // 7. Drivable World Vehicles (hide rider in cockpit/driver view!)
+        val isDriverView = sim.cameraMode.name == "COCKPIT"
         for ((idx, v) in sim.worldVehicles.withIndex()) {
             val isPlayerRiding = sim.inVehicle && idx == sim.activeVehicleIndex
             drawVehicle(
                 em, wm, v.spec.style, v.x, v.y, v.z,
                 v.yaw, v.pitch, v.roll, v.steerAngle, v.wheelSpin,
-                v.colorHex, isPlayerRiding && v.spec.category == VehicleCategory.BIKE,
+                v.colorHex,
+                drawRider = isPlayerRiding && v.spec.category == VehicleCategory.BIKE && !isDriverView,
                 braking = isPlayerRiding && v.braking,
                 length = v.spec.length,
                 width = v.spec.width
@@ -638,7 +670,7 @@ class GameRenderer(
             )
         }
 
-        // 10. On-Foot Player Character (uses real character.glb if present!)
+        // 10. On-Foot Player Character (uses real man-slim.glb / character.glb if present!)
         if (!sim.inVehicle) {
             val pGlb = glbPlayer
             if (pGlb != null) {
@@ -741,7 +773,7 @@ class GameRenderer(
 
         drawVehicle(
             em, wm, sim.showcaseSpec.style, 0f, 0.02f, 0f,
-            sim.showcaseYaw, 0f, 0f, 8f, 0f, sim.showcaseColorHex, false,
+            sim.showcaseYaw, 0f, 0f, 8f, sim.elapsedTime * 1.8f, sim.showcaseColorHex, false,
             braking = false, length = sim.showcaseSpec.length, width = sim.showcaseSpec.width
         )
 
@@ -753,7 +785,7 @@ class GameRenderer(
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tx.shadowTex)
             GLES20.glUniform1i(ss.uniform("uTex"), 0)
-            GLES20.glUniform1f(ss.uniform("uStrength"), 0.72f)
+            GLES20.glUniform1f(ss.uniform("uStrength"), 0.65f)
             Matrix.setIdentityM(modelMatrix, 0)
             Matrix.translateM(modelMatrix, 0, 0f, 0.03f, 0f)
             Matrix.rotateM(modelMatrix, 0, Math.toDegrees(sim.showcaseYaw.toDouble()).toFloat(), 0f, 1f, 0f)
@@ -782,16 +814,44 @@ class GameRenderer(
         if (rollDeg != 0f) Matrix.rotateM(modelMatrix, 0, rollDeg, 0f, 0f, 1f)
         if (pitchDeg != 0f) Matrix.rotateM(modelMatrix, 0, pitchDeg, 1f, 0f, 0f)
 
-        val glbMesh = glbVehicles[style]
-        if (glbMesh != null) {
+        val spinDeg = Math.toDegrees(wheelSpinRad.toDouble()).toFloat()
+        val glbVeh = glbVehicles[style]
+        if (glbVeh != null) {
             setModelAndMVP(modelMatrix)
             setTint(0xFFFFFF, 0f)
-            glbMesh.draw(aPos, aNormal, aColor, aMat)
+            glbVeh.body.draw(aPos, aNormal, aColor, aMat)
+
+            // Spin & steer each split GLB wheel around its REAL axle pivot!
+            for (w in glbVeh.wheels) {
+                Matrix.setIdentityM(childMatrix, 0)
+                Matrix.translateM(childMatrix, 0, w.posX, w.posY, w.posZ)
+                if (w.isFront && steerDeg != 0f) {
+                    Matrix.rotateM(childMatrix, 0, -steerDeg, 0f, 1f, 0f)
+                }
+                Matrix.rotateM(childMatrix, 0, spinDeg, 1f, 0f, 0f)
+                Matrix.multiplyMM(wheelMatrix, 0, modelMatrix, 0, childMatrix, 0)
+                setModelAndMVP(wheelMatrix)
+                w.mesh.draw(aPos, aNormal, aColor, aMat)
+            }
         } else {
             setModelAndMVP(modelMatrix)
             setTint(colorHex, 1f)
             ms.body.draw(aPos, aNormal, aColor, aMat)
             setTint(0xFFFFFF, 0f)
+
+            for ((wIdx, pos) in ms.wheelPositions.withIndex()) {
+                val isFront = wIdx in ms.frontWheelSteerIndices
+                val wheelMesh = if (!isFront && ms.rearWheel != null) ms.rearWheel else ms.wheel
+                Matrix.setIdentityM(childMatrix, 0)
+                Matrix.translateM(childMatrix, 0, pos.first, pos.second, pos.third)
+                if (isFront && steerDeg != 0f) {
+                    Matrix.rotateM(childMatrix, 0, -steerDeg, 0f, 1f, 0f)
+                }
+                Matrix.rotateM(childMatrix, 0, spinDeg, 1f, 0f, 0f)
+                Matrix.multiplyMM(wheelMatrix, 0, modelMatrix, 0, childMatrix, 0)
+                setModelAndMVP(wheelMatrix)
+                wheelMesh.draw(aPos, aNormal, aColor, aMat)
+            }
         }
 
         if (drawRider) {
@@ -827,23 +887,6 @@ class GameRenderer(
                 }
             }
             setTint(0xFFFFFF, 0f)
-        }
-
-        if (glbMesh == null) {
-            val spinDeg = Math.toDegrees(wheelSpinRad.toDouble()).toFloat()
-            for ((wIdx, pos) in ms.wheelPositions.withIndex()) {
-                val isFront = wIdx in ms.frontWheelSteerIndices
-                val wheelMesh = if (!isFront && ms.rearWheel != null) ms.rearWheel else ms.wheel
-                Matrix.setIdentityM(childMatrix, 0)
-                Matrix.translateM(childMatrix, 0, pos.first, pos.second, pos.third)
-                if (isFront && steerDeg != 0f) {
-                    Matrix.rotateM(childMatrix, 0, -steerDeg, 0f, 1f, 0f)
-                }
-                Matrix.rotateM(childMatrix, 0, spinDeg, 1f, 0f, 0f)
-                Matrix.multiplyMM(wheelMatrix, 0, modelMatrix, 0, childMatrix, 0)
-                setModelAndMVP(wheelMatrix)
-                wheelMesh.draw(aPos, aNormal, aColor, aMat)
-            }
         }
     }
 
@@ -903,7 +946,6 @@ class GameRenderer(
 
     companion object {
         private const val TAG = "IBL3D-Renderer"
-        // Adjust to 90f, -90f, or 180f if a downloaded GLB model faces sideways or backwards
         private const val PLAYER_GLB_YAW_FIX = 0f
         private val GLB_YAW_FIX: Map<VehicleStyle, Float> = mapOf(
             VehicleStyle.SPORTS_BIKE to 0f,
