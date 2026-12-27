@@ -50,7 +50,7 @@ object OuterWorld {
         val z = (k + 0.15f + 0.7f * hash(i, k, 3)) * TREE_CELL
         if (isCore(x, z) || Town.contains(x, z) || abs(x) < ROAD + 5f || abs(z) < ROAD + 5f) return null
         if (riverDist(x, z) < WorldData.RIVER_HALF_W + 6f || height(x, z) > 65f) return null
-        return floatArrayOf(x, z, 4f + 4f * hash(i, k, 4))
+        return floatArrayOf(x, z, 5f + 4.5f * hash(i, k, 4))
     }
 
     fun hitsTree(x: Float, z: Float, r: Float): Boolean {
@@ -64,10 +64,18 @@ object OuterWorld {
         return false
     }
 
-    class Chunk(val terrain: CpuMeshData, val roads: CpuMeshData, val trees: CpuMeshData, val water: CpuMeshData)
+    class Chunk(
+        val terrain: CpuMeshData,
+        val roads: CpuMeshData,
+        val trees: CpuMeshData,
+        val buildings: CpuMeshData,
+        val water: CpuMeshData
+    )
 
-    private fun MeshBuilder.quad(x0: Float, z0: Float, x1: Float, z1: Float,
-                                 y: (Float, Float) -> Float, hex: Int) {
+    private fun MeshBuilder.quad(
+        x0: Float, z0: Float, x1: Float, z1: Float,
+        y: (Float, Float) -> Float, hex: Int
+    ) {
         val r = ((hex shr 16) and 255) / 255f
         val g = ((hex shr 8) and 255) / 255f
         val b = (hex and 255) / 255f
@@ -76,41 +84,75 @@ object OuterWorld {
     }
 
     fun buildChunk(cx: Int, cz: Int, res: Int): Chunk {
-        val terrain = MeshBuilder(); val roads = MeshBuilder()
-        val trees = MeshBuilder(); val water = MeshBuilder()
+        val terrain = MeshBuilder()
+        val roads = MeshBuilder()
+        val trees = MeshBuilder()
+        val buildings = MeshBuilder()
+        val water = MeshBuilder()
         val ox = cx * CHUNK; val oz = cz * CHUNK
         val core = cx in -1..0 && cz in -1..0
         val step = CHUNK / res
+
         if (!core) for (i in 0 until res) for (k in 0 until res) {
             val x = ox + i * step; val z = oz + k * step
             val h = height(x + step / 2, z + step / 2)
             val col = when {
-                h > 70f -> 0xECEFF4
-                h > 35f -> 0x7A7E82
-                h < -1.5f -> 0x516B66
-                (floor(x / 140f).toInt() + floor(z / 140f).toInt()) % 3 == 0 -> 0x8E9C50
-                else -> 0x467F3F
+                h > 70f -> 0xE6EAF0
+                h > 35f -> 0x767B80
+                h < -1.5f -> 0x4F6863
+                (floor(x / 140f).toInt() + floor(z / 140f).toInt()) % 3 == 0 -> 0x7E8F4E
+                else -> 0x497A42
             }
             terrain.quad(x, z, x + step, z + step, ::height, col)
         }
 
-        // Highways. Inside the core only the stretches past the old road ends.
+        // Cross-highways — exact flush seam with Core roads (no overlapping z-fighting!)
+        fun stripSegment(s0: Float, s1: Float, alongX: Boolean) {
+            if (s1 <= s0) return
+            val lift = { x: Float, z: Float -> WorldData.getTerrainHeight(x, z) + 0.09f }
+            val line = { x: Float, z: Float -> WorldData.getTerrainHeight(x, z) + 0.12f }
+            val dash = floor(s0 / 6f).toInt() % 2 == 0
+            if (alongX) {
+                roads.quad(s0, -ROAD, s1, ROAD, lift, 0x353B46)
+                if (dash) roads.quad(s0, -0.16f, s1, 0.16f, line, 0xEDF0E6)
+                // Edge shoulder lines
+                roads.quad(s0, -ROAD + 0.25f, s1, -ROAD + 0.45f, line, 0xE6B325)
+                roads.quad(s0, ROAD - 0.45f, s1, ROAD - 0.25f, line, 0xE6B325)
+            } else {
+                roads.quad(-ROAD, s0, ROAD, s1, lift, 0x353B46)
+                if (dash) roads.quad(-0.16f, s0, 0.16f, s1, line, 0xEDF0E6)
+                roads.quad(-ROAD + 0.25f, s0, -ROAD + 0.45f, s1, line, 0xE6B325)
+                roads.quad(ROAD - 0.45f, s0, ROAD - 0.25f, s1, line, 0xE6B325)
+            }
+        }
+
         fun strip(alongX: Boolean) {
             var a = if (alongX) ox else oz
             val end = a + CHUNK
             while (a < end) {
-                val b = min(a + 5f, end)
-                val wanted = !core || (if (alongX) a >= 118f || b <= -148f else a >= 84f || b <= -84f)
-                if (wanted) {
-                    val lift = { x: Float, z: Float -> WorldData.getTerrainHeight(x, z) + 0.07f }
-                    val line = { x: Float, z: Float -> WorldData.getTerrainHeight(x, z) + 0.09f }
-                    val dash = floor(a / 5f).toInt() % 2 == 0
+                val b = min(a + 6f, end)
+                if (!core) {
+                    stripSegment(a, b, alongX)
+                    // Highway kilometer milestone marker every ~180m
+                    val idx = floor(a / 180f).toInt()
+                    if (abs(a - idx * 180f) < 6f && (if (alongX) !Town.contains(a, 0f) else true)) {
+                        if (alongX) {
+                            val my = WorldData.getTerrainHeight(a, ROAD + 2.2f)
+                            buildings.addBox(a, my + 0.45f, ROAD + 2.2f, 0.7f, 0.9f, 0.35f, 0xF0F2F5, 0f, 0.15f, 0f)
+                            buildings.addBox(a, my + 0.95f, ROAD + 2.2f, 0.7f, 0.38f, 0.35f, 0xF5B700, 0f, 0.2f, 0.05f)
+                        } else {
+                            val my = WorldData.getTerrainHeight(ROAD + 2.2f, a)
+                            buildings.addBox(ROAD + 2.2f, my + 0.45f, a, 0.35f, 0.9f, 0.7f, 0xF0F2F5, 0f, 0.15f, 0f)
+                            buildings.addBox(ROAD + 2.2f, my + 0.95f, a, 0.35f, 0.38f, 0.7f, 0xF5B700, 0f, 0.2f, 0.05f)
+                        }
+                    }
+                } else {
                     if (alongX) {
-                        roads.quad(a, -ROAD, b, ROAD, lift, 0x3A3D42)
-                        if (dash) roads.quad(a, -0.15f, b, 0.15f, line, 0xF2F2E8)
+                        if (b > 124f) stripSegment(max(a, 124f), b, true)
+                        if (a < -152f) stripSegment(a, min(b, -152f), true)
                     } else {
-                        roads.quad(-ROAD, a, ROAD, b, lift, 0x3A3D42)
-                        if (dash) roads.quad(-0.15f, a, 0.15f, b, line, 0xF2F2E8)
+                        if (b > 84f) stripSegment(max(a, 84f), b, false)
+                        if (a < -84f) stripSegment(a, min(b, -84f), false)
                     }
                 }
                 a = b
@@ -132,12 +174,12 @@ object OuterWorld {
                 var z = oz
                 while (z < oz + CHUNK) {
                     val m = WorldData.RIVER_CENTER_X + sin(z * 0.018f) * 3.5f
-                    water.quad(m - 14f, z, m + 14f, z + step, { _, _ -> WorldData.WATER_LEVEL }, 0x2E9BB5)
+                    water.quad(m - 14f, z, m + 14f, z + step, { _, _ -> WorldData.WATER_LEVEL }, 0x2492B8)
                     z += step
                 }
             }
+            Town.addTo(roads, trees, buildings, ox, oz, ox + CHUNK, oz + CHUNK)
         }
-        if (!core) Town.addTo(roads, trees, ox, oz, ox + CHUNK, oz + CHUNK)
-        return Chunk(terrain.buildCpu(), roads.buildCpu(), trees.buildCpu(), water.buildCpu())
+        return Chunk(terrain.buildCpu(), roads.buildCpu(), trees.buildCpu(), buildings.buildCpu(), water.buildCpu())
     }
 }
