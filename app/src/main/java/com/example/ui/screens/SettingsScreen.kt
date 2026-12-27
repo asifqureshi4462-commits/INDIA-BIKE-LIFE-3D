@@ -157,16 +157,24 @@ fun SettingsScreen(
                     onUpdate { it.copy(sfxVolume = v) }
                 }
 
+                // Clean 2x2 Steering Mode grid (no wrapping/clipping on small phones!)
                 Text("Steering Mode", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SteeringMode.entries.forEach { sm ->
+                    SteeringMode.entries.take(2).forEach { sm ->
+                        SettingChip(sm.label, settings.steeringMode == sm, Modifier.weight(1f)) {
+                            onUpdate { it.copy(steeringMode = sm) }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SteeringMode.entries.drop(2).forEach { sm ->
                         SettingChip(sm.label, settings.steeringMode == sm, Modifier.weight(1f)) {
                             onUpdate { it.copy(steeringMode = sm) }
                         }
                     }
                 }
 
-                SettingSlider("Steering Sensitivity (wheel, joystick, tilt): ${(settings.steeringSensitivity * 100).toInt()}%", (settings.steeringSensitivity - 0.5f) / 1.3f) { v ->
+                SettingSlider("Steering Sensitivity: ${(settings.steeringSensitivity * 100).toInt()}%", (settings.steeringSensitivity - 0.5f) / 1.3f) { v ->
                     onUpdate { it.copy(steeringSensitivity = 0.5f + v * 1.3f) }
                 }
                 SettingSlider("Control Size: ${(settings.controlScale * 100).toInt()}%", (settings.controlScale - 0.8f) / 0.45f) { v ->
@@ -197,14 +205,16 @@ private fun SettingChip(label: String, selected: Boolean, modifier: Modifier = M
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) BrandGold else Color(0x22FFFFFF))
             .border(1.dp, if (selected) StrokeGold else StrokeSubtle, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = if (selected) AsphaltObsidian else IndiaWhite,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
         )
     }
 }
