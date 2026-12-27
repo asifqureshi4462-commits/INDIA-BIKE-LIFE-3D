@@ -24,6 +24,7 @@ import com.example.data.SaveData
 import com.example.data.SaveManager
 import com.example.data.SteeringMode
 import com.example.data.VehicleCatalog
+import com.example.data.VehicleCategory
 import com.example.data.VehicleSpec
 import com.example.game.simulation.GameSimulation
 import com.example.game.simulation.HudSnapshot
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 data class MissionResult(
     val mission: MissionDef,
@@ -67,6 +69,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
 
     private var sensorManager: SensorManager? = null
     private var accelerometer: Sensor? = null
+    private var smoothTilt = 0f
     private var worldReady = false
     private var toastClearJob: kotlinx.coroutines.Job? = null
 
@@ -92,7 +95,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
         sensorManager = application.getSystemService(SensorManager::class.java)
         accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
-        // Start splash -> loading -> main menu flow synchronized with real async 3D asset loading
+        // Splash -> loading -> main menu synchronized with async 3D asset loading
         viewModelScope.launch {
             delay(1450L)
             _uiState.update {
@@ -112,23 +115,38 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
             _uiState.update { it.copy(screen = AppScreen.MAIN_MENU) }
         }
 
-        // Poll simulation snapshot at ~20Hz for ultra-smooth HUD & engine audio
+        // Thread-safe ~20Hz HUD & audio poll (strictly reads @Volatile snapshot!)
         viewModelScope.launch {
             while (true) {
                 val snap = sim.snapshot
                 _uiState.update { it.copy(hud = snap) }
-                val activeV = sim.worldVehicles.getOrNull(sim.activeVehicleIndex)
                 audio.updateVehicleState(
-                    inVehicle = sim.mode == SimMode.PLAYING && sim.inVehicle,
+                    inVehicle = sim.mode == SimMode.PLAYING && snap.inVehicle,
                     speedKmh = snap.speedKmh.toFloat(),
-                    topSpeedKmh = activeV?.spec?.topSpeedKmh ?: 150f,
+                    topSpeedKmh = snap.activeTopSpeedKmh,
                     throttle = sim.input.throttle,
-                    basePitch = activeV?.spec?.engineBasePitch ?: 110f
+                    basePitch = snap.activeEnginePitch
                 )
                 audio.setHorn(sim.mode == SimMode.PLAYING && sim.input.horn)
                 delay(50L)
             }
         }
+    }
+
+    private fun clearInputs() {
+        sim.input.throttle = false
+        sim.input.brake = false
+        sim.input.steerLeft = false
+        sim.input.steerRight = false
+        sim.input.handbrake = false
+        sim.input.nitro = false
+        sim.input.analogSteer = 0f
+        sim.input.joyX = 0f
+        sim.input.joyY = 0f
+        sim.input.sprint = false
+        sim.input.horn = false
+        smoothTilt = 0f
+        sim.input.tiltSteer = 0f
     }
 
     fun onLoadProgress(progress: Float, status: String) {
@@ -144,11 +162,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
 
     fun onAppPause() {
         unregisterTilt()
+        clearInputs()
         audio.setHorn(false)
-        sim.input.throttle = false
-        sim.input.brake = false
-        sim.input.steerLeft = false
-        sim.input.steerRight = false
         if (_uiState.value.screen == AppScreen.PLAYING) {
             sim.mode = SimMode.PAUSED
             _uiState.update { it.copy(paused = true) }
@@ -166,15 +181,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
 
     fun playFreeRide() {
         audio.playUiClick()
+        clearInputs()
         sim.cancelMission()
         sim.mode = SimMode.PLAYING
         _uiState.update { it.copy(screen = AppScreen.PLAYING, paused = false, missionResult = null, showFullMap = false) }
         updateTiltRegistration()
-        showToast("Free Ride — Explore City, Village, Jungle & Mountains!")
+        showToast("Free Ride — Explore City, Village, Town & Mountains!")
     }
 
     fun openMissions() {
         audio.playUiClick()
+        clearInputs()
         unregisterTilt()
         sim.mode = SimMode.MENU_ORBIT
         _uiState.update { it.copy(screen = AppScreen.MISSIONS, paused = false) }
@@ -182,9 +199,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
 
     fun openGarage(bikesFirst: Boolean = true) {
         audio.playUiClick()
+        clearInputs()
         unregisterTilt()
         val s = _uiState.value.save
-        val previewId = if (bikesFirst && !VehicleCatalog.byId(s.selectedVehicleId).category.name.equals("BIKE")) {
+        val currentSpec = VehicleCatalog.byId(s.selectedVehicleId)
+        val previewId = if (bikesFirst && currentSpec.category != VehicleCategory.BIKE) {
             "bike_sports"
         } else s.selectedVehicleId
         val spec = VehicleCatalog.byId(previewId)
@@ -203,6 +222,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
 
     fun openSettings() {
         audio.playUiClick()
+        clearInputs()
         unregisterTilt()
         _uiState.update { it.copy(screen = AppScreen.SETTINGS) }
     }
@@ -219,6 +239,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
 
     fun backToMainMenu() {
         audio.playUiClick()
+        clearInputs()
         unregisterTilt()
         sim.mode = SimMode.MENU_ORBIT
         _uiState.update { it.copy(screen = AppScreen.MAIN_MENU, paused = false, showFullMap = false, missionResult = null) }
@@ -227,6 +248,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
     fun togglePause() {
         audio.playUiClick()
         val next = !_uiState.value.paused
+        clearInputs()
         sim.mode = if (next) SimMode.PAUSED else SimMode.PLAYING
         if (next) unregisterTilt() else updateTiltRegistration()
         _uiState.update { it.copy(paused = next) }
@@ -234,6 +256,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
 
     fun restartSession() {
         audio.playUiClick()
+        clearInputs()
         val s = _uiState.value.save
         val spec = VehicleCatalog.byId(s.selectedVehicleId)
         val col = s.vehicleColors[spec.id] ?: spec.defaultColorHex
@@ -246,6 +269,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
 
     fun respawnOnRoad() {
         audio.playUiClick()
+        clearInputs()
         sim.respawnOnNearestRoad()
         sim.mode = SimMode.PLAYING
         _uiState.update { it.copy(paused = false) }
@@ -253,11 +277,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
 
     fun toggleFullMap(show: Boolean? = null) {
         audio.playUiClick()
-        _uiState.update { it.copy(showFullMap = show ?: !it.showFullMap) }
+        val next = show ?: !_uiState.value.showFullMap
+        if (next) clearInputs()
+        _uiState.update { it.copy(showFullMap = next) }
     }
 
     fun fastTravel(x: Float, z: Float, yawDeg: Float, name: String) {
         audio.playUiClick()
+        clearInputs()
         sim.teleportTo(x, z, yawDeg)
         _uiState.update { it.copy(showFullMap = false, paused = false) }
         sim.mode = SimMode.PLAYING
@@ -271,6 +298,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
 
     fun launchMission(mission: MissionDef) {
         audio.playUiClick()
+        clearInputs()
         sim.startMission(mission)
         _uiState.update { it.copy(screen = AppScreen.PLAYING, paused = false, missionResult = null, showFullMap = false) }
         updateTiltRegistration()
@@ -285,8 +313,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
     fun setGarageFilterBikes(bikes: Boolean) {
         audio.playUiClick()
         val list = if (bikes) VehicleCatalog.BIKES else VehicleCatalog.CARS
-        val first = list.first()
-        previewVehicle(first)
+        previewVehicle(list.first())
         _uiState.update { it.copy(garageFilterBikes = bikes) }
     }
 
@@ -401,11 +428,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
     private fun registerTilt() {
         val sm = sensorManager ?: return
         val acc = accelerometer ?: return
+        smoothTilt = 0f
         sm.registerListener(this, acc, SensorManager.SENSOR_DELAY_GAME)
     }
 
     private fun unregisterTilt() {
         sensorManager?.unregisterListener(this)
+        smoothTilt = 0f
         sim.input.tiltSteer = 0f
     }
 
@@ -425,8 +454,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
             Surface.ROTATION_270 -> -event.values[1] / 6.5f
             else -> -event.values[0] / 6.5f
         }
-        val deadzone = if (kotlin.math.abs(rawSteer) < 0.08f) 0f else rawSteer
-        sim.input.tiltSteer = deadzone.coerceIn(-1f, 1f)
+        val deadzone = if (abs(rawSteer) < 0.08f) 0f else rawSteer.coerceIn(-1f, 1f)
+        // Low-pass smoothing eliminates shaky accelerometer jitter on handheld devices
+        smoothTilt += (deadzone - smoothTilt) * 0.22f
+        sim.input.tiltSteer = if (abs(smoothTilt) < 0.03f) 0f else smoothTilt.coerceIn(-1f, 1f)
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
