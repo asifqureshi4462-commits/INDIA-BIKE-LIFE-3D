@@ -29,7 +29,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.DirectionsBike
 import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Flag
-import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.Pause
@@ -204,7 +204,14 @@ fun GameHudScreen(
                 Text(text = "₹${state.save.coins}", style = MaterialTheme.typography.labelLarge, color = BrandGold)
             }
             HudIconPill(Icons.Default.WbSunny, "Day/Night", onCycleDayNight, "hud_daynight_button")
-            HudIconPill(Icons.Default.LightMode, "Headlights", onToggleHeadlight, "hud_lights_button", tint = if (hud.headlightOn) BrandGold else IndiaWhite)
+            HudIconPill(
+                icon = Icons.Default.Highlight,
+                description = "Headlights",
+                onClick = onToggleHeadlight,
+                testTag = "hud_lights_button",
+                tint = if (hud.headlightOn) BrandGold else IndiaWhite,
+                accent = if (hud.headlightOn) BrandGold else StrokeSubtle
+            )
             HudIconPill(Icons.Default.CameraAlt, "Camera (${hud.cameraMode.label})", onCycleCamera, "hud_camera_button")
             HudIconPill(Icons.Default.Map, "World Map", onToggleMap, "hud_map_button")
             HudIconPill(Icons.Default.Pause, "Pause", onPause, "hud_pause_button", accent = BrandCrimson)
@@ -229,7 +236,7 @@ fun GameHudScreen(
             }
         }
 
-        // === BOTTOM CENTER: Digital Speedometer & Vehicle Gauges (with real RPM bar!) ===
+        // === BOTTOM CENTER: Digital Speedometer & Vehicle Gauges (with real RPM bar) ===
         if (hud.inVehicle) {
             Row(
                 modifier = Modifier
@@ -251,7 +258,6 @@ fun GameHudScreen(
                         lineHeight = 30.sp
                     )
                     Text(text = "KM/H  G${hud.gear}", style = MaterialTheme.typography.labelSmall, color = BrandGold)
-                    // Crisp RPM shift bar
                     Box(
                         modifier = Modifier
                             .padding(top = 2.dp)
@@ -705,7 +711,7 @@ fun MiniMapWidget(
                 drawCircle(Color(lm.colorHex or 0xFF000000.toInt()), radius = 3.2f, center = toScreen(lm.x, lm.z))
             }
 
-            // Traffic dots (now includes Highway Town traffic too!)
+            // Traffic dots (includes Highway Town traffic)
             for (pt in trafficPts) {
                 val p = toScreen(pt.first, pt.second)
                 if (p.x in -4f..size.width + 4f && p.y in -4f..size.height + 4f) {
@@ -713,7 +719,7 @@ fun MiniMapWidget(
                 }
             }
 
-            // Clamped Mission Checkpoint beacon so off-screen targets stay visible!
+            // Clamped Mission Checkpoint beacon
             if (hasCheckpoint) {
                 val cPos = toScreen(cpX, cpZ)
                 val clamped = Offset(
