@@ -107,23 +107,18 @@ class EntityMeshes(
             )
         }
 
-        // Helper for realistic seated driver inside open-top vehicles (Jeep & Auto-Rickshaw)
         private fun MeshBuilder.addOpenDriver(x: Float, yBase: Float, z: Float, shirtHex: Int, withGlasses: Boolean) {
-            // Torso & shoulders
             addTube(x, yBase + 0.08f, z - 0.06f, 0.17f, x, yBase + 0.56f, z, 0.19f, shirtHex, 10, 0f, 0.14f, 0f)
-            // Head + hair + sunglasses
             addTube(x, yBase + 0.58f, z, 0.065f, x, yBase + 0.68f, z + 0.01f, 0.058f, 0xC99062, 8, 0f, 0.14f, 0f)
             addEllipsoid(x, yBase + 0.78f, z + 0.02f, 0.11f, 0.135f, 0.12f, 0xC99062, 7, 10, 0f, 0.14f, 0f)
             addEllipsoid(x, yBase + 0.86f, z, 0.115f, 0.08f, 0.125f, 0x171412, 6, 10, 0f, 0.2f, 0f)
             if (withGlasses) {
                 addEllipsoid(x, yBase + 0.78f, z + 0.125f, 0.085f, 0.024f, 0.022f, 0x0E121A, 4, 8, 0f, 0.92f, 0.04f)
             }
-            // Arms reaching forward to steering wheel / handlebar
             addTube(x - 0.20f, yBase + 0.50f, z + 0.02f, 0.055f, x - 0.18f, yBase + 0.42f, z + 0.38f, 0.044f, shirtHex, 7, 0f, 0.14f, 0f)
             addTube(x + 0.20f, yBase + 0.50f, z + 0.02f, 0.055f, x + 0.18f, yBase + 0.42f, z + 0.38f, 0.044f, shirtHex, 7, 0f, 0.14f, 0f)
         }
 
-        // Helper for crisp Indian number plate
         private fun MeshBuilder.addPlate(cx: Float, cy: Float, cz: Float, w: Float, h: Float, commercialYellow: Boolean = false) {
             addBox(cx, cy, cz, w + 0.03f, h + 0.03f, 0.02f, 0x181C22, 0f, 0.25f, 0f)
             val faceZ = if (cz < 0f) cz - 0.012f else cz + 0.012f
@@ -146,9 +141,7 @@ class EntityMeshes(
                 hex = 0xE52421, ringSegs = 14, paintable = 1f, spec = 0.80f, emissive = 0.02f
             )
             mb.addEllipsoid(0f, 1.00f, 0.18f, 0.24f, 0.18f, 0.36f, 0xE52421, 8, 12, 1f, 0.82f, 0.02f)
-            // Metallic fuel filler cap
             mb.addCylinderY(0f, 1.15f, 1.185f, 0.24f, 0.06f, 0.06f, 10, 0xC8D2DE, 0f, 0.92f, 0f)
-            // Dark belly pan & exposed engine block
             mb.addLoftZ(
                 listOf(
                     LoftSection(-0.42f, 0.44f, 0.16f, 0.12f, 0.55f),
@@ -157,28 +150,21 @@ class EntityMeshes(
                 ),
                 hex = 0x1A1F28, ringSegs = 10, paintable = 0f, spec = 0.38f, emissive = 0f
             )
-            // Smoked curved bubble windscreen
             mb.addEllipsoid(0f, 1.11f, 0.62f, 0.19f, 0.13f, 0.25f, 0x101E30, 7, 10, 0f, 0.92f, 0.05f)
-            // Twin slanted LED headlights
             mb.addEllipsoid(-0.14f, 0.91f, 0.88f, 0.08f, 0.04f, 0.05f, 0x9EE7FF, 5, 8, 0f, 0.9f, 1.35f)
             mb.addEllipsoid(0.14f, 0.91f, 0.88f, 0.08f, 0.04f, 0.05f, 0x9EE7FF, 5, 8, 0f, 0.9f, 1.35f)
-            // Taillight blade & rear license plate holder
             mb.addEllipsoid(0f, 0.97f, -0.96f, 0.11f, 0.03f, 0.04f, 0xFF2828, 4, 8, 0f, 0.7f, 1.2f)
             mb.addTube(0f, 0.90f, -0.90f, 0.02f, 0f, 0.74f, -1.04f, 0.02f, 0x1E232B, 5, 0f, 0.3f, 0f)
             mb.addPlate(0f, 0.72f, -1.05f, 0.20f, 0.11f)
-            // Sculpted matte leather rider saddle
             mb.addEllipsoid(0f, 0.85f, -0.32f, 0.18f, 0.07f, 0.28f, 0x16191F, 6, 10, 0f, 0.14f, 0f)
-            // Angled gold USD telescopic front forks & steering triple clamp
             mb.addTube(-0.14f, 0.36f, 0.72f, 0.035f, -0.14f, 1.00f, 0.48f, 0.040f, 0xE8AD08, 8, 0f, 0.9f, 0.04f)
             mb.addTube(0.14f, 0.36f, 0.72f, 0.035f, 0.14f, 1.00f, 0.48f, 0.040f, 0xE8AD08, 8, 0f, 0.9f, 0.04f)
             mb.addEllipsoid(0f, 0.68f, 0.73f, 0.12f, 0.05f, 0.24f, 0xE52421, 6, 10, 1f, 0.80f, 0.02f)
-            // Swept clip-on handlebars + mirrors
             mb.addTube(-0.36f, 1.02f, 0.40f, 0.024f, 0.36f, 1.02f, 0.40f, 0.024f, 0x222831, 6, 0f, 0.55f, 0f)
             mb.addTube(-0.22f, 1.12f, 0.62f, 0.015f, -0.36f, 1.24f, 0.64f, 0.015f, 0x1A1E24, 5, 0f, 0.5f, 0f)
             mb.addEllipsoid(-0.39f, 1.25f, 0.64f, 0.06f, 0.04f, 0.025f, 0x1D222B, 5, 8, 0f, 0.8f, 0f)
             mb.addTube(0.22f, 1.12f, 0.62f, 0.015f, 0.36f, 1.24f, 0.64f, 0.015f, 0x1A1E24, 5, 0f, 0.5f, 0f)
             mb.addEllipsoid(0.39f, 1.25f, 0.64f, 0.06f, 0.04f, 0.025f, 0x1D222B, 5, 8, 0f, 0.8f, 0f)
-            // Rear swingarm & titanium exhaust muffler
             mb.addTube(-0.14f, 0.42f, -0.15f, 0.04f, -0.14f, 0.35f, -0.72f, 0.032f, 0x353C46, 6, 0f, 0.65f, 0f)
             mb.addTube(0.14f, 0.42f, -0.15f, 0.04f, 0.14f, 0.35f, -0.72f, 0.032f, 0x353C46, 6, 0f, 0.65f, 0f)
             mb.addTube(0.22f, 0.38f, -0.16f, 0.04f, 0.25f, 0.56f, -0.82f, 0.068f, 0xC8D2DE, 10, 0f, 0.92f, 0.02f)
@@ -363,7 +349,6 @@ class EntityMeshes(
                 ),
                 hex = 0xDCE3ED, ringSegs = 12, paintable = 1f, spec = 0.80f, emissive = 0.01f
             )
-            // Front grille, lower splitter lip, shark-fin antenna, Indian plates
             mb.addBox(0f, 0.40f, 2.13f, 1.28f, 0.08f, 0.12f, 0x1A2029, 0f, 0.25f, 0f)
             mb.addEllipsoid(0f, 0.56f, 2.13f, 0.42f, 0.11f, 0.05f, 0x1B222C, 5, 10, 0f, 0.65f, 0f)
             mb.addPlate(0f, 0.44f, 2.18f, 0.46f, 0.12f)
@@ -405,7 +390,7 @@ class EntityMeshes(
             )
             mb.addTube(-0.62f, 1.94f, -1.65f, 0.03f, -0.62f, 1.94f, 0.45f, 0.03f, 0x202732, 6, 0f, 0.5f, 0f)
             mb.addTube(0.62f, 1.94f, -1.65f, 0.03f, 0.62f, 1.94f, 0.45f, 0.03f, 0x202732, 6, 0f, 0.5f, 0f)
-            mb.addBox(0f, 0.48f, 2.28f, 1.44f, 0.16f, 0.14f, 0x222933, 0f, 0.35f, 0f) // front skid plate
+            mb.addBox(0f, 0.48f, 2.28f, 1.44f, 0.16f, 0.14f, 0x222933, 0f, 0.35f, 0f)
             mb.addPlate(0f, 0.60f, 2.34f, 0.48f, 0.13f)
             mb.addPlate(0f, 0.72f, -2.32f, 0.48f, 0.13f)
             mb.addEllipsoid(0f, 0.82f, 2.30f, 0.48f, 0.16f, 0.06f, 0x1A2029, 5, 10, 0f, 0.55f, 0f)
@@ -428,16 +413,13 @@ class EntityMeshes(
                 ),
                 hex = 0xE8ECEF, ringSegs = 14, paintable = 1f, spec = 0.58f, emissive = 0.01f
             )
-            // Classic interior seats, dashboard, steering wheel & VISIBLE DRIVER!
             mb.addBox(0f, 1.10f, 0.46f, 1.46f, 0.28f, 0.28f, 0x1E232A, 0f, 0.25f, 0f)
             mb.addBox(-0.42f, 1.14f, -0.35f, 0.52f, 0.48f, 0.20f, 0x262C34, 0f, 0.2f, 0f)
             mb.addBox(0.42f, 1.14f, -0.35f, 0.52f, 0.48f, 0.20f, 0x262C34, 0f, 0.2f, 0f)
-            // Right-hand drive Indian steering wheel!
             mb.addTube(0.38f, 1.12f, 0.42f, 0.03f, 0.38f, 1.24f, 0.22f, 0.03f, 0x181C22, 6, 0f, 0.4f, 0f)
             mb.addEllipsoid(0.38f, 1.24f, 0.20f, 0.17f, 0.17f, 0.04f, 0x181C22, 5, 10, 0f, 0.35f, 0f)
             mb.addOpenDriver(x = 0.38f, yBase = 0.88f, z = -0.22f, shirtHex = 0x2E4A36, withGlasses = true)
 
-            // Front grille slots, round headlights, bullbar & plates
             for (gx in listOf(-0.34f, -0.17f, 0f, 0.17f, 0.34f)) {
                 mb.addBox(gx, 0.84f, 1.93f, 0.09f, 0.28f, 0.04f, 0x1B2028, 0f, 0.25f, 0f)
             }
@@ -445,7 +427,6 @@ class EntityMeshes(
             mb.addPlate(0f, 0.58f, -1.94f, 0.44f, 0.12f)
             mb.addEllipsoid(-0.62f, 0.92f, 1.92f, 0.14f, 0.14f, 0.06f, 0xFFF3C4, 6, 10, 0f, 0.9f, 1.25f)
             mb.addEllipsoid(0.62f, 0.92f, 1.92f, 0.14f, 0.14f, 0.06f, 0xFFF3C4, 6, 10, 0f, 0.9f, 1.25f)
-            // Roll cage tubes
             mb.addTube(-0.78f, 1.12f, -0.96f, 0.045f, -0.78f, 1.76f, -0.82f, 0.045f, 0x1E232B, 7, 0f, 0.5f, 0f)
             mb.addTube(0.78f, 1.12f, -0.96f, 0.045f, 0.78f, 1.76f, -0.82f, 0.045f, 0x1E232B, 7, 0f, 0.5f, 0f)
             mb.addTube(-0.78f, 1.76f, -0.82f, 0.045f, -0.78f, 1.76f, 0.58f, 0.045f, 0x1E232B, 7, 0f, 0.5f, 0f)
@@ -475,7 +456,6 @@ class EntityMeshes(
             mb.addBox(0f, 0.74f, 0f, 2.46f, 0.20f, 7.6f, 0xFF7A00, 0f, 0.48f, 0.03f)
             mb.addBox(0f, 1.98f, 0f, 2.46f, 0.84f, 7.0f, 0x152E4A, 0f, 0.90f, 0.12f)
             mb.addBox(0f, 1.98f, 4.02f, 2.18f, 1.08f, 0.10f, 0x1A3D61, 0f, 0.92f, 0.12f)
-            // Side mirrors, front bumper, rooftop AC pods, yellow commercial plates
             mb.addBox(-1.34f, 1.88f, 3.88f, 0.14f, 0.46f, 0.18f, 0x1E232B, 0f, 0.5f, 0f)
             mb.addBox(1.34f, 1.88f, 3.88f, 0.14f, 0.46f, 0.18f, 0x1E232B, 0f, 0.5f, 0f)
             mb.addPlate(0f, 0.68f, 4.16f, 0.56f, 0.16f, commercialYellow = true)
@@ -493,35 +473,50 @@ class EntityMeshes(
 
         private fun buildTruck(): CpuVehicleMeshSet {
             val mb = MeshBuilder(8192)
-            // Classic Indian truck cab (crisper bevels, less rubbery!)
-            mb.addLoftZ(
-                listOf(
-                    LoftSection(1.38f, 1.50f, 1.14f, 0.92f, 0.30f, 0.94f),
-                    LoftSection(2.90f, 1.50f, 1.14f, 0.92f, 0.32f, 0.92f),
-                    LoftSection(3.52f, 1.24f, 1.04f, 0.64f, 0.44f, 0.88f)
-                ),
-                hex = 0xFF7A00, ringSegs = 14, paintable = 1f, spec = 0.48f, emissive = 0.02f
-            )
-            // Iconic Indian decorative crown roof & bull bar
-            mb.addBox(0f, 2.50f, 2.24f, 2.12f, 0.36f, 1.28f, 0xE8B408, 0f, 0.32f, 0.06f)
-            mb.addBox(0f, 1.78f, 3.44f, 1.98f, 0.76f, 0.10f, 0x1A3452, 0f, 0.88f, 0.08f)
-            mb.addBox(0f, 0.70f, 3.58f, 2.18f, 0.28f, 0.18f, 0x1E232B, 0f, 0.5f, 0f) // front bullbar bumper
-            mb.addPlate(0f, 0.70f, 3.68f, 0.56f, 0.16f, commercialYellow = true)
-            // Crisp painted Indian cargo carrier body
-            mb.addLoftZ(
-                listOf(
-                    LoftSection(-3.55f, 1.92f, 1.20f, 1.32f, 0.18f, 0.98f),
-                    LoftSection(1.26f, 1.92f, 1.20f, 1.32f, 0.18f, 0.98f)
-                ),
-                hex = 0x138808, ringSegs = 14, paintable = 0f, spec = 0.22f, emissive = 0.01f
-            )
-            mb.addBox(0f, 2.28f, -1.14f, 2.44f, 0.34f, 4.7f, 0xE8B408, 0f, 0.22f, 0.05f)
-            mb.addBox(0f, 1.48f, -1.14f, 2.44f, 0.34f, 4.7f, 0xD62828, 0f, 0.22f, 0.04f)
-            mb.addPlate(0f, 0.72f, -3.56f, 0.56f, 0.16f, commercialYellow = true)
-            mb.addEllipsoid(-0.78f, 0.94f, 3.52f, 0.18f, 0.11f, 0.06f, 0xFFF3C4, 5, 8, 0f, 0.9f, 1.2f)
-            mb.addEllipsoid(0.78f, 0.94f, 3.52f, 0.18f, 0.11f, 0.06f, 0xFFF3C4, 5, 8, 0f, 0.9f, 1.2f)
-            mb.addEllipsoid(-0.86f, 0.92f, -3.55f, 0.16f, 0.12f, 0.06f, 0xFF2828, 5, 8, 0f, 0.75f, 1.0f)
-            mb.addEllipsoid(0.86f, 0.92f, -3.55f, 0.16f, 0.12f, 0.06f, 0xFF2828, 5, 8, 0f, 0.75f, 1.0f)
+            // Steel chassis rail underneath linking cab & cargo cleanly
+            mb.addBox(0f, 0.62f, 0.0f, 1.56f, 0.22f, 6.8f, 0x1F252E, 0f, 0.25f, 0f)
+
+            // Crisp Indian Tata-style flat-front cab (no inflated wedge!)
+            mb.addBox(0f, 1.52f, 2.38f, 2.26f, 1.82f, 1.98f, 0xEA7B15, 1f, 0.45f, 0.02f)
+            // Lower front hood grille & bumper
+            mb.addBox(0f, 0.96f, 3.44f, 2.18f, 0.72f, 0.24f, 0xEA7B15, 1f, 0.45f, 0.02f)
+            mb.addBox(0f, 0.98f, 3.57f, 1.38f, 0.46f, 0.06f, 0x1A2029, 0f, 0.35f, 0f)
+            mb.addBox(0f, 0.62f, 3.60f, 2.28f, 0.24f, 0.16f, 0x1E232B, 0f, 0.45f, 0f)
+            mb.addPlate(0f, 0.62f, 3.70f, 0.56f, 0.16f, commercialYellow = true)
+            // Decorative Indian crown carrier above cab
+            mb.addBox(0f, 2.58f, 2.40f, 2.16f, 0.32f, 1.32f, 0xE6B314, 0f, 0.30f, 0.05f)
+            mb.addBox(0f, 2.79f, 2.40f, 1.72f, 0.12f, 0.96f, 0xD62828, 0f, 0.25f, 0.04f)
+            // Windshield & side cab windows
+            mb.addBox(0f, 1.86f, 3.38f, 1.96f, 0.68f, 0.06f, 0x17314E, 0f, 0.90f, 0.08f)
+            mb.addBox(-1.14f, 1.84f, 2.48f, 0.04f, 0.62f, 1.12f, 0x17314E, 0f, 0.90f, 0.08f)
+            mb.addBox(1.14f, 1.84f, 2.48f, 0.04f, 0.62f, 1.12f, 0x17314E, 0f, 0.90f, 0.08f)
+            // Side mirrors
+            mb.addBox(-1.26f, 1.86f, 3.22f, 0.12f, 0.38f, 0.14f, 0x1C2128, 0f, 0.4f, 0f)
+            mb.addBox(1.26f, 1.86f, 3.22f, 0.12f, 0.38f, 0.14f, 0x1C2128, 0f, 0.4f, 0f)
+
+            // REAL BOXY Indian Cargo Carrier (fixes the green round pipe look!)
+            mb.addBox(0f, 1.96f, -1.16f, 2.38f, 2.46f, 4.78f, 0x1B7A22, 0f, 0.18f, 0.01f)
+            // Painted horizontal decorative bands
+            mb.addBox(0f, 2.42f, -1.16f, 2.42f, 0.30f, 4.80f, 0xE6B314, 0f, 0.20f, 0.03f)
+            mb.addBox(0f, 1.48f, -1.16f, 2.42f, 0.30f, 4.80f, 0xC92A2A, 0f, 0.20f, 0.03f)
+            // Vertical structural side ribs
+            for (rz in listOf(-3.2f, -2.0f, -0.8f, 0.4f)) {
+                mb.addBox(-1.21f, 1.96f, rz, 0.06f, 2.46f, 0.10f, 0x135617, 0f, 0.2f, 0f)
+                mb.addBox(1.21f, 1.96f, rz, 0.06f, 2.46f, 0.10f, 0x135617, 0f, 0.2f, 0f)
+            }
+            // Flat wooden top railing & tarp edge
+            mb.addBox(0f, 3.26f, -1.16f, 2.42f, 0.14f, 4.82f, 0x8F6738, 0f, 0.12f, 0f)
+            // Rear wooden door seam & commercial plate
+            mb.addBox(0f, 1.96f, -3.57f, 0.08f, 2.42f, 0.05f, 0x104014, 0f, 0.2f, 0f)
+            mb.addBox(0f, 0.66f, -3.55f, 2.34f, 0.22f, 0.12f, 0x1F252E, 0f, 0.4f, 0f)
+            mb.addPlate(0f, 0.66f, -3.62f, 0.56f, 0.16f, commercialYellow = true)
+
+            // Headlights & taillights
+            mb.addBox(-0.84f, 0.94f, 3.57f, 0.30f, 0.16f, 0.06f, 0xFFF3C4, 0f, 0.9f, 1.2f)
+            mb.addBox(0.84f, 0.94f, 3.57f, 0.30f, 0.16f, 0.06f, 0xFFF3C4, 0f, 0.9f, 1.2f)
+            mb.addBox(-0.86f, 0.92f, -3.57f, 0.28f, 0.16f, 0.06f, 0xFF2828, 0f, 0.75f, 1.0f)
+            mb.addBox(0.86f, 0.92f, -3.57f, 0.28f, 0.16f, 0.06f, 0xFF2828, 0f, 0.75f, 1.0f)
+
             val wheel = MeshBuilder(2048).apply { addWheelX(0f, 0f, 0f, 0.54f, 0.36f, 18, 0x15181E, 0xB8C5D6) }.buildCpu()
             val wp = listOf(Triple(-1.18f, 0.54f, 2.55f), Triple(1.18f, 0.54f, 2.55f), Triple(-1.18f, 0.54f, -2.15f), Triple(1.18f, 0.54f, -2.15f))
             return CpuVehicleMeshSet(mb.buildCpu(), wheel, wp, setOf(0, 1))
@@ -529,7 +524,6 @@ class EntityMeshes(
 
         private fun buildAutoRickshaw(): CpuVehicleMeshSet {
             val mb = MeshBuilder(6144)
-            // Paintable classic curved lower Indian auto-rickshaw body
             mb.addLoftZ(
                 listOf(
                     LoftSection(-1.28f, 0.64f, 0.62f, 0.34f, 0.58f, 0.96f),
@@ -538,13 +532,10 @@ class EntityMeshes(
                 ),
                 hex = 0x138808, ringSegs = 14, paintable = 1f, spec = 0.56f, emissive = 0.02f
             )
-            // Proper connected front wheel mudguard + steel fork stem!
             mb.addTube(0f, 0.24f, 1.02f, 0.036f, 0f, 0.74f, 0.88f, 0.042f, 0x262D36, 8, 0f, 0.6f, 0f)
             mb.addEllipsoid(0f, 0.44f, 1.02f, 0.14f, 0.08f, 0.24f, 0x138808, 5, 8, 1f, 0.56f, 0.02f)
-            // Handlebar & visible seated Auto Driver!
             mb.addTube(-0.26f, 0.88f, 0.68f, 0.024f, 0.26f, 0.88f, 0.68f, 0.024f, 0x22272F, 6, 0f, 0.5f, 0f)
             mb.addOpenDriver(x = 0f, yBase = 0.58f, z = 0.26f, shirtHex = 0x2B4C7E, withGlasses = false)
-            // Iconic yellow rounded canvas canopy roof + thin rear pillars
             mb.addTube(-0.56f, 0.88f, -1.10f, 0.026f, -0.56f, 1.32f, -1.04f, 0.024f, 0x1F242C, 6, 0f, 0.4f, 0f)
             mb.addTube(0.56f, 0.88f, -1.10f, 0.026f, 0.56f, 1.32f, -1.04f, 0.024f, 0x1F242C, 6, 0f, 0.4f, 0f)
             mb.addLoftZ(
@@ -567,7 +558,7 @@ class EntityMeshes(
             return CpuVehicleMeshSet(mb.buildCpu(), wheel, wp, setOf(0))
         }
 
-        // === SMOOTH ANATOMICAL HUMAN CHARACTERS ===
+        // === SMOOTH HUMAN CHARACTERS (clean back — zero protruding white ball!) ===
         private fun buildSmoothHumanTorsoHead(
             shirtHex: Int,
             paintableShirt: Boolean,
@@ -576,20 +567,20 @@ class EntityMeshes(
         ): CpuMeshData {
             val mb = MeshBuilder(6144)
             val p = if (paintableShirt) 1f else 0f
-            mb.addEllipsoid(0f, 0.84f, 0f, 0.185f, 0.11f, 0.135f, if (paintableShirt) 0x2D3748 else 0x264166, 8, 12, 0f, 0.12f, 0f)
+            mb.addEllipsoid(0f, 0.84f, 0f, 0.18f, 0.11f, 0.13f, if (paintableShirt) 0x2D3748 else 0x264166, 8, 12, 0f, 0.12f, 0f)
             mb.addLoftZ(
                 listOf(
-                    LoftSection(-0.125f, 1.16f, 0.22f, 0.29f, 0.74f, 1.08f),
-                    LoftSection(0.0f, 1.16f, 0.235f, 0.305f, 0.76f, 1.12f),
-                    LoftSection(0.13f, 1.16f, 0.21f, 0.28f, 0.74f, 1.05f)
+                    LoftSection(-0.12f, 1.16f, 0.21f, 0.28f, 0.72f, 1.04f),
+                    LoftSection(0.0f, 1.16f, 0.225f, 0.295f, 0.74f, 1.08f),
+                    LoftSection(0.125f, 1.16f, 0.20f, 0.27f, 0.72f, 1.02f)
                 ),
                 hex = shirtHex, ringSegs = 14, paintable = p, spec = 0.14f, emissive = 0f
             )
-            mb.addEllipsoid(-0.24f, 1.38f, 0f, 0.095f, 0.09f, 0.095f, shirtHex, 7, 10, p, 0.14f, 0f)
-            mb.addEllipsoid(0.24f, 1.38f, 0f, 0.095f, 0.09f, 0.095f, shirtHex, 7, 10, p, 0.14f, 0f)
+            // Natural tucked shoulders matching arms cleanly
+            mb.addEllipsoid(-0.22f, 1.37f, 0f, 0.082f, 0.082f, 0.085f, shirtHex, 7, 10, p, 0.14f, 0f)
+            mb.addEllipsoid(0.22f, 1.37f, 0f, 0.082f, 0.082f, 0.085f, shirtHex, 7, 10, p, 0.14f, 0f)
             if (withHood) {
-                mb.addEllipsoid(0f, 1.46f, -0.07f, 0.14f, 0.09f, 0.12f, 0x1E232B, 6, 10, 0f, 0.14f, 0f)
-                mb.addEllipsoid(0f, 1.24f, -0.142f, 0.09f, 0.08f, 0.015f, 0xF0F3F6, 5, 8, 0f, 0.2f, 0.08f)
+                mb.addEllipsoid(0f, 1.46f, -0.07f, 0.14f, 0.09f, 0.11f, 0x1E232B, 6, 10, 0f, 0.14f, 0f)
             }
             mb.addTube(0f, 1.44f, 0f, 0.068f, 0f, 1.56f, 0.01f, 0.062f, 0xCC9568, 10, 0f, 0.14f, 0f)
             mb.addEllipsoid(0f, 1.68f, 0.01f, 0.115f, 0.145f, 0.128f, 0xCC9568, 10, 14, 0f, 0.14f, 0f)
@@ -611,9 +602,9 @@ class EntityMeshes(
         private fun buildSmoothArm(sleeveHex: Int, skinHex: Int, paintable: Boolean): CpuMeshData {
             val mb = MeshBuilder(2048)
             val p = if (paintable) 1f else 0f
-            mb.addTube(0f, 0f, 0f, 0.062f, 0f, -0.28f, 0.01f, 0.052f, sleeveHex, 10, p, 0.14f, 0f)
-            mb.addTube(0f, -0.28f, 0.01f, 0.050f, 0f, -0.53f, 0.04f, 0.042f, sleeveHex, 10, p, 0.14f, 0f)
-            mb.addEllipsoid(0f, -0.58f, 0.05f, 0.038f, 0.056f, 0.034f, skinHex, 6, 8, 0f, 0.14f, 0f)
+            mb.addTube(0f, 0f, 0f, 0.058f, 0f, -0.28f, 0.01f, 0.050f, sleeveHex, 10, p, 0.14f, 0f)
+            mb.addTube(0f, -0.28f, 0.01f, 0.048f, 0f, -0.53f, 0.04f, 0.040f, sleeveHex, 10, p, 0.14f, 0f)
+            mb.addEllipsoid(0f, -0.58f, 0.05f, 0.036f, 0.054f, 0.032f, skinHex, 6, 8, 0f, 0.14f, 0f)
             return mb.buildCpu()
         }
 
@@ -629,8 +620,7 @@ class EntityMeshes(
         private fun buildSeatedRider(): CpuMeshData {
             val mb = MeshBuilder(6144)
             mb.addTube(0f, 0.92f, -0.30f, 0.18f, 0f, 1.38f, -0.08f, 0.21f, 0x171B22, 12, 0f, 0.18f, 0f)
-            mb.addEllipsoid(0f, 1.28f, -0.26f, 0.12f, 0.16f, 0.10f, 0x1E242D, 7, 10, 0f, 0.22f, 0f)
-            mb.addEllipsoid(0f, 1.26f, -0.34f, 0.08f, 0.07f, 0.02f, 0xF0F3F6, 5, 8, 0f, 0.2f, 0.08f)
+            mb.addEllipsoid(0f, 1.28f, -0.26f, 0.11f, 0.15f, 0.09f, 0x1E242D, 7, 10, 0f, 0.22f, 0f)
             mb.addTube(-0.22f, 1.34f, -0.06f, 0.068f, -0.27f, 1.18f, 0.18f, 0.054f, 0x171B22, 8, 0f, 0.16f, 0f)
             mb.addTube(-0.27f, 1.18f, 0.18f, 0.052f, -0.32f, 1.03f, 0.42f, 0.044f, 0x1A1F26, 8, 0f, 0.16f, 0f)
             mb.addTube(0.22f, 1.34f, -0.06f, 0.068f, 0.27f, 1.18f, 0.18f, 0.054f, 0x171B22, 8, 0f, 0.16f, 0f)
@@ -644,7 +634,6 @@ class EntityMeshes(
             mb.addTube(0.23f, 0.78f, 0.14f, 0.070f, 0.24f, 0.46f, -0.06f, 0.056f, 0x264166, 9, 0f, 0.12f, 0f)
             mb.addEllipsoid(0.24f, 0.42f, 0.02f, 0.058f, 0.048f, 0.12f, 0x191C22, 6, 8, 0f, 0.32f, 0f)
 
-            // Glossy full-face racing helmet
             mb.addEllipsoid(0f, 1.56f, 0.02f, 0.145f, 0.152f, 0.168f, 0x14171D, 10, 14, 0f, 0.88f, 0.02f)
             mb.addEllipsoid(0f, 1.62f, -0.06f, 0.042f, 0.095f, 0.135f, 0xE52421, 6, 10, 0f, 0.84f, 0.08f)
             mb.addEllipsoid(0f, 1.55f, 0.138f, 0.124f, 0.062f, 0.062f, 0x102238, 7, 10, 0f, 0.94f, 0.10f)
