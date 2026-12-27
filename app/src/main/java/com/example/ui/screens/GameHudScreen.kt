@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,7 +30,6 @@ import androidx.compose.material.icons.filled.DirectionsBike
 import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.LocalGasStation
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.Pause
@@ -41,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,15 +47,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
@@ -72,6 +72,7 @@ import com.example.R
 import com.example.data.SteeringMode
 import com.example.data.VehicleStyle
 import com.example.game.simulation.InputState
+import com.example.game.world.Town
 import com.example.game.world.WorldData
 import com.example.ui.GameUiState
 import com.example.ui.theme.AsphaltObsidian
@@ -103,6 +104,7 @@ fun GameHudScreen(
 ) {
     val hud = state.hud
     val opacity = state.save.settings.controlOpacity.coerceIn(0.4f, 1f)
+    val ctrlScale = state.save.settings.controlScale.coerceIn(0.8f, 1.25f)
     val isCarLike = hud.vehicleStyle in setOf(
         VehicleStyle.SEDAN_CAR, VehicleStyle.SUV, VehicleStyle.JEEP, VehicleStyle.BUS, VehicleStyle.TRUCK
     )
@@ -155,6 +157,7 @@ fun GameHudScreen(
 
                 // Active mission objective banner
                 if (hud.activeMissionTitle != null) {
+                    val stopDisplay = (hud.checkpointIndex + 1).coerceAtMost(hud.checkpointTotal.coerceAtLeast(1))
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
@@ -167,7 +170,7 @@ fun GameHudScreen(
                         Icon(Icons.Default.Flag, contentDescription = "Mission", tint = BrandGold, modifier = Modifier.size(16.dp))
                         Column {
                             Text(
-                                text = "${hud.activeMissionTitle} (${hud.checkpointIndex}/${hud.checkpointTotal})",
+                                text = "${hud.activeMissionTitle} ($stopDisplay/${hud.checkpointTotal})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = IndiaWhite
                             )
@@ -182,7 +185,7 @@ fun GameHudScreen(
             }
         }
 
-        // === TOP RIGHT: Coins + Quick Action Icons (Camera, Lights, Day/Night, Map, Pause) ===
+        // === TOP RIGHT: Coins + Quick Action Icons ===
         Row(
             modifier = Modifier.align(Alignment.TopEnd),
             verticalAlignment = Alignment.CenterVertically,
@@ -226,7 +229,7 @@ fun GameHudScreen(
             }
         }
 
-        // === BOTTOM CENTER: Digital Speedometer & Vehicle Gauges (or On-foot prompt) ===
+        // === BOTTOM CENTER: Digital Speedometer & Vehicle Gauges (with real RPM bar!) ===
         if (hud.inVehicle) {
             Row(
                 modifier = Modifier
@@ -248,9 +251,29 @@ fun GameHudScreen(
                         lineHeight = 30.sp
                     )
                     Text(text = "KM/H  G${hud.gear}", style = MaterialTheme.typography.labelSmall, color = BrandGold)
+                    // Crisp RPM shift bar
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .width(56.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color(0x44FFFFFF))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(hud.rpmRatio.coerceIn(0f, 1f))
+                                .height(4.dp)
+                                .background(if (hud.rpmRatio > 0.85f) BrandCrimson else BrandGold)
+                        )
+                    }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.width(88.dp)) {
-                    MiniBar(label = "FUEL", value = hud.fuel / 100f, color = IndiaSaffron)
+                    MiniBar(
+                        label = "FUEL",
+                        value = hud.fuel / 100f,
+                        color = if (hud.fuel < 20f) BrandCrimson else IndiaSaffron
+                    )
                     MiniBar(label = "HP", value = hud.health / 100f, color = IndiaGreenBright)
                     MiniBar(label = "NOS", value = hud.nitro / 100f, color = BrandSkyCyan)
                 }
@@ -275,9 +298,14 @@ fun GameHudScreen(
         // === BOTTOM LEFT CONTROLS ===
         if (hud.inVehicle) {
             Column(
-                modifier = Modifier.align(Alignment.BottomStart).alpha(opacity)
-                    .graphicsLayer(scaleX = state.save.settings.controlScale, scaleY = state.save.settings.controlScale,
-                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 1f)),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .alpha(opacity)
+                    .graphicsLayer(
+                        scaleX = ctrlScale,
+                        scaleY = ctrlScale,
+                        transformOrigin = TransformOrigin(0f, 1f)
+                    ),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -289,7 +317,6 @@ fun GameHudScreen(
                         testTag = "hud_horn_button",
                         onHoldChange = { input.horn = it }
                     )
-                    // Enter/Exit vehicle button
                     Box(
                         modifier = Modifier
                             .size(50.dp)
@@ -304,8 +331,8 @@ fun GameHudScreen(
                     }
                 }
 
-                if (state.save.settings.steeringMode == SteeringMode.BUTTONS) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (state.save.settings.steeringMode) {
+                    SteeringMode.BUTTONS -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         HoldControlButton(
                             icon = Icons.AutoMirrored.Filled.ArrowBack,
                             label = "L",
@@ -323,12 +350,9 @@ fun GameHudScreen(
                             onHoldChange = { input.steerRight = it }
                         )
                     }
-                } else if (state.save.settings.steeringMode == SteeringMode.WHEEL) {
-                    SteeringWheelControl(onSteer = { input.analogSteer = it })
-                } else if (state.save.settings.steeringMode == SteeringMode.JOYSTICK) {
-                    VirtualJoystick(onMove = { jx, _ -> input.analogSteer = jx })
-                } else {
-                    Box(
+                    SteeringMode.WHEEL -> SteeringWheelControl(onSteer = { input.analogSteer = it })
+                    SteeringMode.JOYSTICK -> VirtualJoystick(onMove = { jx, _ -> input.analogSteer = jx })
+                    SteeringMode.TILT -> Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .background(GlassOverlayCard)
@@ -340,11 +364,15 @@ fun GameHudScreen(
                 }
             }
         } else {
-            // Virtual On-Foot Character Joystick
             VirtualJoystick(
-                modifier = Modifier.align(Alignment.BottomStart).alpha(opacity)
-                    .graphicsLayer(scaleX = state.save.settings.controlScale, scaleY = state.save.settings.controlScale,
-                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 1f)),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .alpha(opacity)
+                    .graphicsLayer(
+                        scaleX = ctrlScale,
+                        scaleY = ctrlScale,
+                        transformOrigin = TransformOrigin(0f, 1f)
+                    ),
                 onMove = { jx, jy -> input.joyX = jx; input.joyY = jy }
             )
         }
@@ -352,9 +380,14 @@ fun GameHudScreen(
         // === BOTTOM RIGHT CONTROLS ===
         if (hud.inVehicle) {
             Column(
-                modifier = Modifier.align(Alignment.BottomEnd).alpha(opacity)
-                    .graphicsLayer(scaleX = state.save.settings.controlScale, scaleY = state.save.settings.controlScale,
-                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 1f)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .alpha(opacity)
+                    .graphicsLayer(
+                        scaleX = ctrlScale,
+                        scaleY = ctrlScale,
+                        transformOrigin = TransformOrigin(1f, 1f)
+                    ),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -401,11 +434,15 @@ fun GameHudScreen(
                 }
             }
         } else {
-            // On-Foot Action Controls (Jump, Sprint, Enter Vehicle)
             Column(
-                modifier = Modifier.align(Alignment.BottomEnd).alpha(opacity)
-                    .graphicsLayer(scaleX = state.save.settings.controlScale, scaleY = state.save.settings.controlScale,
-                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 1f)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .alpha(opacity)
+                    .graphicsLayer(
+                        scaleX = ctrlScale,
+                        scaleY = ctrlScale,
+                        transformOrigin = TransformOrigin(1f, 1f)
+                    ),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -488,6 +525,14 @@ private fun HoldControlButton(
     onHoldChange: (Boolean) -> Unit
 ) {
     var pressed by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (pressed) {
+                pressed = false
+                onHoldChange(false)
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -553,7 +598,7 @@ private fun VirtualJoystick(
     onMove: (Float, Float) -> Unit
 ) {
     var knob by remember { mutableStateOf(Offset.Zero) }
-    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onMove(0f, 0f) } }
+    DisposableEffect(Unit) { onDispose { onMove(0f, 0f) } }
     val maxR = 46f
 
     Box(
@@ -604,48 +649,82 @@ fun MiniMapWidget(
 ) {
     Box(
         modifier = Modifier
-            .size(92.dp)
+            .size(96.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(Color(0xD90B1520))
             .border(2.dp, BrandGold, RoundedCornerShape(14.dp))
+            .clipToBounds()
             .clickable(onClick = onClick)
             .testTag("hud_minimap")
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val scale = size.width / 230f
+        Canvas(modifier = Modifier.fillMaxSize().clipToBounds()) {
+            val scale = size.width / 260f
             val cx = size.width * 0.5f
             val cy = size.height * 0.5f
             fun toScreen(wx: Float, wz: Float): Offset = Offset(cx + (wx - hudX) * scale, cy + (wz - hudZ) * scale)
 
-            // River
+            // Highway Town block tint
+            val tTopLeft = toScreen(Town.MIN_X, Town.MIN_Z)
+            drawRect(
+                color = Color(0x38F4A259),
+                topLeft = tTopLeft,
+                size = Size((Town.MAX_X - Town.MIN_X) * scale, (Town.MAX_Z - Town.MIN_Z) * scale)
+            )
+            // Town bus stand yard
+            val bsTL = toScreen(590f, 7f)
+            drawRect(
+                color = Color(0x441D7874),
+                topLeft = bsTL,
+                size = Size(110f * scale, 55f * scale)
+            )
+
+            // Continuous river
             val rx = toScreen(WorldData.RIVER_CENTER_X, 0f).x
             drawRect(Color(0xFF199AD4), Offset(rx - 5f, 0f), Size(10f, size.height))
 
-            // Main highway cross & ring
-            val roadColor = Color(0xFF6B7787)
-            drawLine(roadColor, toScreen(-150f, 0f), toScreen(120f, 0f), strokeWidth = 4f)
-            drawLine(roadColor, toScreen(-145f, 75f), toScreen(85f, 75f), strokeWidth = 4f)
-            drawLine(roadColor, toScreen(-10f, -75f), toScreen(85f, -75f), strokeWidth = 4f)
-            drawLine(roadColor, toScreen(0f, -84f), toScreen(0f, 84f), strokeWidth = 4f)
-            drawLine(roadColor, toScreen(75f, -84f), toScreen(75f, 84f), strokeWidth = 4f)
+            // Endless cross-highways + Core ring + Town streets
+            val roadColor = Color(0xFF7B8797)
+            drawLine(roadColor, toScreen(-4000f, 0f), toScreen(4000f, 0f), strokeWidth = 4f)
+            drawLine(roadColor, toScreen(0f, -4000f), toScreen(0f, 4000f), strokeWidth = 4f)
+            drawLine(roadColor, toScreen(-146f, 75f), toScreen(85f, 75f), strokeWidth = 3.5f)
+            drawLine(roadColor, toScreen(-10f, -75f), toScreen(85f, -75f), strokeWidth = 3.5f)
+            drawLine(roadColor, toScreen(75f, -84f), toScreen(75f, 84f), strokeWidth = 3.5f)
+            drawLine(roadColor, toScreen(-138f, -54f), toScreen(-138f, 142f), strokeWidth = 3f)
+            drawLine(roadColor, toScreen(-142f, 138f), toScreen(-74f, 138f), strokeWidth = 3f)
+            drawLine(roadColor, toScreen(-78f, 74f), toScreen(-78f, 142f), strokeWidth = 3f)
 
-            // Landmarks dots
+            for (sz in Town.STREET_Z) {
+                drawLine(roadColor, toScreen(Town.MIN_X, sz), toScreen(Town.MAX_X, sz), strokeWidth = 3f)
+            }
+            for (cxT in Town.CROSS_X) {
+                drawLine(roadColor, toScreen(cxT, -140f), toScreen(cxT, 140f), strokeWidth = 3f)
+            }
+
+            // Landmark dots
             for (lm in WorldData.LANDMARKS) {
-                drawCircle(Color(lm.colorHex or 0xFF000000.toInt()), radius = 3.5f, center = toScreen(lm.x, lm.z))
+                drawCircle(Color(lm.colorHex or 0xFF000000.toInt()), radius = 3.2f, center = toScreen(lm.x, lm.z))
             }
 
-            // Traffic dots
+            // Traffic dots (now includes Highway Town traffic too!)
             for (pt in trafficPts) {
-                drawCircle(Color(0xCCFFFFFF), radius = 2f, center = toScreen(pt.first, pt.second))
+                val p = toScreen(pt.first, pt.second)
+                if (p.x in -4f..size.width + 4f && p.y in -4f..size.height + 4f) {
+                    drawCircle(Color(0xCCFFFFFF), radius = 2f, center = p)
+                }
             }
 
-            // Checkpoint beacon
+            // Clamped Mission Checkpoint beacon so off-screen targets stay visible!
             if (hasCheckpoint) {
                 val cPos = toScreen(cpX, cpZ)
-                drawCircle(BrandCrimson, radius = 6f, center = Offset(cPos.x.coerceIn(6f, size.width - 6f), cPos.y.coerceIn(6f, size.height - 6f)), style = Stroke(2.2f))
+                val clamped = Offset(
+                    cPos.x.coerceIn(7f, size.width - 7f),
+                    cPos.y.coerceIn(7f, size.height - 7f)
+                )
+                drawCircle(BrandGold, radius = 7.5f, center = clamped, style = Stroke(1.8f))
+                drawCircle(BrandCrimson, radius = 5f, center = clamped)
             }
 
-            // Player arrow
+            // Player directional arrow
             val fx = sin(hudYaw); val fz = cos(hudYaw)
             val rxv = -fz; val rzv = fx
             val tip = Offset(cx + fx * 8f, cy + fz * 8f)
