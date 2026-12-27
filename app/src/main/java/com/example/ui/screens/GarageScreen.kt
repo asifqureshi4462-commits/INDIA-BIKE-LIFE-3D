@@ -17,10 +17,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -39,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -75,7 +79,7 @@ fun GarageScreen(
     val equipped = state.save.selectedVehicleId == preview.id
     val currentColor = state.save.vehicleColors[preview.id] ?: preview.defaultColorHex
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(
@@ -84,35 +88,19 @@ fun GarageScreen(
                 )
             )
             .safeDrawingPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Center transparent drag zone lets player rotate the LIVE 3D bike/car!
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 240.dp, vertical = 48.dp)
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures { _, dragAmount -> onRotateDrag(dragAmount) }
-                },
-            contentAlignment = Alignment.BottomCenter
-        ) {
-            Text(
-                text = "DRAG TO ROTATE 3D MODEL",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color(0xAAFFFFFF)
-            )
-        }
-
         // Top Bar
         Row(
-            modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(46.dp)
                         .clip(CircleShape)
                         .background(GlassOverlayCard)
                         .border(1.dp, StrokeSubtle, CircleShape)
@@ -139,129 +127,155 @@ fun GarageScreen(
             }
         }
 
-        // Left Vehicle List Panel
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(top = 56.dp)
-                .width(228.dp)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(16.dp))
-                .background(GlassOverlayCard)
-                .border(1.dp, StrokeSubtle, RoundedCornerShape(16.dp))
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        // Responsive 3-column layout: List | Live 3D Rotate Zone | Specs & Paint
+        Row(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                CategoryTab(
-                    label = "BIKES (6)",
-                    icon = Icons.Default.DirectionsBike,
-                    active = state.garageFilterBikes,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onSelectCategoryBikes(true) }
-                )
-                CategoryTab(
-                    label = "CARS (5)",
-                    icon = Icons.Default.DirectionsCar,
-                    active = !state.garageFilterBikes,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onSelectCategoryBikes(false) }
-                )
-            }
-
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(list) { spec ->
-                    val isSel = spec.id == preview.id
-                    val isUnl = spec.id in state.save.unlockedVehicleIds
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isSel) Color(0x33F5B700) else Color(0x28FFFFFF))
-                            .border(1.2.dp, if (isSel) BrandGold else Color.Transparent, RoundedCornerShape(10.dp))
-                            .clickable { onPreviewVehicle(spec) }
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(spec.name, style = MaterialTheme.typography.titleMedium, color = IndiaWhite, maxLines = 1)
-                            Text(
-                                text = if (spec.id == state.save.selectedVehicleId) "EQUIPPED" else if (isUnl) "OWNED" else "₹${spec.price}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isUnl) IndiaGreenBright else BrandGold
-                            )
-                        }
-                        if (!isUnl) {
-                            Icon(Icons.Default.Lock, contentDescription = "Locked", tint = BrandGold, modifier = Modifier.size(16.dp))
-                        } else if (spec.id == state.save.selectedVehicleId) {
-                            Icon(Icons.Default.Check, contentDescription = "Equipped", tint = IndiaGreenBright, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-            }
-        }
-
-        // Right Specs & Paint Panel
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(top = 56.dp)
-                .width(238.dp)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(16.dp))
-                .background(GlassOverlayCard)
-                .border(1.dp, StrokeSubtle, RoundedCornerShape(16.dp))
-                .padding(12.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(preview.name, style = MaterialTheme.typography.titleLarge, color = BrandGold)
-                Text(preview.subtitle, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                Spacer(modifier = Modifier.height(4.dp))
-                StatRow("TOP SPEED", "${preview.topSpeedKmh.toInt()} km/h", (preview.topSpeedKmh / 290f), BrandCrimson)
-                StatRow("ACCEL", "${preview.acceleration.toInt()}", (preview.acceleration / 30f), BrandGold)
-                StatRow("HANDLING", "${"%.1f".format(preview.handling)}", (preview.handling / 3.2f), BrandSkyCyan)
-                StatRow("BRAKING", "${preview.braking.toInt()}", (preview.braking / 35f), IndiaGreenBright)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text("PAINT COLOR", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            // Left Vehicle List Panel
+            Column(
+                modifier = Modifier
+                    .weight(0.30f)
+                    .widthIn(min = 178.dp, max = 240.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(GlassOverlayCard)
+                    .border(1.dp, StrokeSubtle, RoundedCornerShape(16.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PaintPalette.take(4).forEach { (_, hex) ->
-                        PaintDot(hex, hex == currentColor) { onColorPick(hex) }
-                    }
+                    CategoryTab(
+                        label = "BIKES (${VehicleCatalog.BIKES.size})",
+                        icon = Icons.Default.DirectionsBike,
+                        active = state.garageFilterBikes,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onSelectCategoryBikes(true) }
+                    )
+                    CategoryTab(
+                        label = "CARS (${VehicleCatalog.CARS.size})",
+                        icon = Icons.Default.DirectionsCar,
+                        active = !state.garageFilterBikes,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onSelectCategoryBikes(false) }
+                    )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PaintPalette.drop(4).forEach { (_, hex) ->
-                        PaintDot(hex, hex == currentColor) { onColorPick(hex) }
+
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(list) { spec ->
+                        val isSel = spec.id == preview.id
+                        val isUnl = spec.id in state.save.unlockedVehicleIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSel) Color(0x33F5B700) else Color(0x28FFFFFF))
+                                .border(1.2.dp, if (isSel) BrandGold else Color.Transparent, RoundedCornerShape(10.dp))
+                                .clickable { onPreviewVehicle(spec) }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(spec.name, style = MaterialTheme.typography.titleMedium, color = IndiaWhite, maxLines = 1)
+                                Text(
+                                    text = if (spec.id == state.save.selectedVehicleId) "EQUIPPED" else if (isUnl) "OWNED" else "₹${spec.price}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isUnl) IndiaGreenBright else BrandGold
+                                )
+                            }
+                            if (!isUnl) {
+                                Icon(Icons.Default.Lock, contentDescription = "Locked", tint = BrandGold, modifier = Modifier.size(16.dp))
+                            } else if (spec.id == state.save.selectedVehicleId) {
+                                Icon(Icons.Default.Check, contentDescription = "Equipped", tint = IndiaGreenBright, modifier = Modifier.size(16.dp))
+                            }
+                        }
                     }
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (!unlocked) {
-                    Button(
-                        onClick = { onBuyOrEquip(false) },
-                        colors = ButtonDefaults.buttonColors(containerColor = BrandGold),
-                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("garage_buy_button")
-                    ) {
-                        Text("UNLOCK  ₹${preview.price}", color = AsphaltObsidian, fontWeight = FontWeight.Bold)
+            // Center transparent drag zone lets player rotate the LIVE 3D bike/car
+            Box(
+                modifier = Modifier
+                    .weight(0.40f)
+                    .fillMaxHeight()
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures { _, dragAmount -> onRotateDrag(dragAmount) }
                     }
-                } else {
-                    if (!equipped) {
+                    .padding(bottom = 8.dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Text(
+                    text = "DRAG TO ROTATE 3D MODEL",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xB3FFFFFF)
+                )
+            }
+
+            // Right Specs & Paint Panel (scrollable on short screens)
+            Column(
+                modifier = Modifier
+                    .weight(0.30f)
+                    .widthIn(min = 186.dp, max = 248.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(GlassOverlayCard)
+                    .border(1.dp, StrokeSubtle, RoundedCornerShape(16.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(preview.name, style = MaterialTheme.typography.titleLarge, color = BrandGold, maxLines = 1)
+                    Text(preview.subtitle, style = MaterialTheme.typography.bodyMedium, color = TextSecondary, maxLines = 2)
+                    Spacer(modifier = Modifier.height(2.dp))
+                    StatRow("TOP SPEED", "${preview.topSpeedKmh.toInt()} km/h", (preview.topSpeedKmh / 290f), BrandCrimson)
+                    StatRow("ACCEL", "${preview.acceleration.toInt()}", (preview.acceleration / 30f), BrandGold)
+                    StatRow("HANDLING", "${"%.1f".format(preview.handling)}", (preview.handling / 3.2f), BrandSkyCyan)
+                    StatRow("BRAKING", "${preview.braking.toInt()}", (preview.braking / 35f), IndiaGreenBright)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text("PAINT COLOR", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PaintPalette.take(4).forEach { (_, hex) ->
+                            PaintDot(hex, hex == currentColor) { onColorPick(hex) }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PaintPalette.drop(4).forEach { (_, hex) ->
+                            PaintDot(hex, hex == currentColor) { onColorPick(hex) }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!unlocked) {
                         Button(
                             onClick = { onBuyOrEquip(false) },
-                            colors = ButtonDefaults.buttonColors(containerColor = IndiaSaffron),
-                            modifier = Modifier.fillMaxWidth().height(44.dp).testTag("garage_equip_button")
+                            colors = ButtonDefaults.buttonColors(containerColor = BrandGold),
+                            modifier = Modifier.fillMaxWidth().height(46.dp).testTag("garage_buy_button")
                         ) {
-                            Text("EQUIP", color = AsphaltObsidian, fontWeight = FontWeight.Bold)
+                            Text("UNLOCK  ₹${preview.price}", color = AsphaltObsidian, fontWeight = FontWeight.Bold)
                         }
-                    }
-                    Button(
-                        onClick = { onBuyOrEquip(true) },
-                        colors = ButtonDefaults.buttonColors(containerColor = IndiaGreenBright),
-                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("garage_drive_button")
-                    ) {
-                        Text("RIDE NOW", color = AsphaltObsidian, fontWeight = FontWeight.Bold)
+                    } else {
+                        if (!equipped) {
+                            Button(
+                                onClick = { onBuyOrEquip(false) },
+                                colors = ButtonDefaults.buttonColors(containerColor = IndiaSaffron),
+                                modifier = Modifier.fillMaxWidth().height(42.dp).testTag("garage_equip_button")
+                            ) {
+                                Text("EQUIP", color = AsphaltObsidian, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Button(
+                            onClick = { onBuyOrEquip(true) },
+                            colors = ButtonDefaults.buttonColors(containerColor = IndiaGreenBright),
+                            modifier = Modifier.fillMaxWidth().height(46.dp).testTag("garage_drive_button")
+                        ) {
+                            Text("RIDE NOW", color = AsphaltObsidian, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -272,24 +286,24 @@ fun GarageScreen(
 @Composable
 private fun CategoryTab(
     label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     active: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Row(
         modifier = modifier
-            .height(40.dp)
+            .height(38.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (active) BrandGold else Color(0x22FFFFFF))
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
-        Icon(icon, contentDescription = label, tint = if (active) AsphaltObsidian else IndiaWhite, modifier = Modifier.size(16.dp))
-        Spacer(modifier = Modifier.width(4.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = if (active) AsphaltObsidian else IndiaWhite, fontWeight = FontWeight.Bold)
+        Icon(icon, contentDescription = label, tint = if (active) AsphaltObsidian else IndiaWhite, modifier = Modifier.size(15.dp))
+        Spacer(modifier = Modifier.width(3.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = if (active) AsphaltObsidian else IndiaWhite, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 
@@ -310,7 +324,7 @@ private fun StatRow(label: String, valText: String, frac: Float, color: Color) {
 private fun PaintDot(hex: Int, selected: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(32.dp)
             .clip(CircleShape)
             .background(Color(hex or 0xFF000000.toInt()))
             .border(if (selected) 2.5.dp else 1.dp, if (selected) BrandGold else Color(0x66FFFFFF), CircleShape)
