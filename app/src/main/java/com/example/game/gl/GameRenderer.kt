@@ -449,12 +449,12 @@ class GameRenderer(
         val sunB = if (isGarage) 0.94f else mix(mix(0.86f, 0.40f, sunsetFactor), 0.70f, nightFactor)
 
         // Bright studio showroom lighting inside Garage so dark GLB bikes gleam clearly!
-        val skyAmbR = if (isGarage) 0.85f else mix(0.56f, 0.14f, nightFactor)
-        val skyAmbG = if (isGarage) 0.89f else mix(0.67f, 0.19f, nightFactor)
-        val skyAmbB = if (isGarage) 0.95f else mix(0.80f, 0.32f, nightFactor)
-        val grdAmbR = if (isGarage) 0.50f else mix(0.32f, 0.07f, nightFactor)
-        val grdAmbG = if (isGarage) 0.52f else mix(0.29f, 0.08f, nightFactor)
-        val grdAmbB = if (isGarage) 0.56f else mix(0.24f, 0.11f, nightFactor)
+        val skyAmbR = if (isGarage) 0.85f else mix(0.56f, 0.30f, nightFactor)
+        val skyAmbG = if (isGarage) 0.89f else mix(0.67f, 0.33f, nightFactor)
+        val skyAmbB = if (isGarage) 0.95f else mix(0.80f, 0.45f, nightFactor)
+        val grdAmbR = if (isGarage) 0.50f else mix(0.32f, 0.20f, nightFactor)
+        val grdAmbG = if (isGarage) 0.52f else mix(0.29f, 0.18f, nightFactor)
+        val grdAmbB = if (isGarage) 0.56f else mix(0.24f, 0.17f, nightFactor)
 
         val lightDirX = if (isGarage) 0.45f else if (nightFactor > 0.7f) -sunX else sunX
         val lightDirY = if (isGarage) 0.78f else if (nightFactor > 0.7f) 0.62f else sunY.coerceAtLeast(0.16f)
