@@ -314,6 +314,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
     fun cycleCamera() {
         val modes = CameraMode.entries
         cameraMode = modes[(cameraMode.ordinal + 1) % modes.size]
+        listener?.onToast("Camera: ${cameraMode.label}")
     }
 
     fun toggleHeadlights() {
@@ -444,7 +445,6 @@ class GameSimulation(var listener: SimEventListener? = null) {
         if (outOfFuelCooldown > 0f) outOfFuelCooldown -= dt
         if (coinCooldown > 0f) coinCooldown -= dt
 
-        // Day/night progression
         dayProgress = when (settings.dayNightMode) {
             DayNightMode.DAY -> 0.44f
             DayNightMode.SUNSET -> 0.74f
@@ -487,14 +487,13 @@ class GameSimulation(var listener: SimEventListener? = null) {
             return
         }
 
-        // === ACTIVE GAMEPLAY ===
         if (inVehicle && activeVehicleIndex in worldVehicles.indices) {
             updateActiveVehicle(worldVehicles[activeVehicleIndex], dt)
         } else {
             updatePlayerOnFoot(dt)
         }
 
-        updateMissionsAndCoins()
+        updateMissionsAndCoins(dt)
         updateServiceZones(dt)
         updateCamera(dt)
         updateSnapshot(forcePoints = shouldRefreshPoints)
@@ -516,7 +515,6 @@ class GameSimulation(var listener: SimEventListener? = null) {
 
         v.braking = input.brake || input.handbrake
 
-        // Throttle / brake / delayed reverse physics
         if (input.throttle) {
             reverseHoldTimer = 0f
             if (v.fuel > 0.1f) {
@@ -525,7 +523,6 @@ class GameSimulation(var listener: SimEventListener? = null) {
                 v.speed += spec.acceleration * boost * speedFactor * dt
                 v.fuel = (v.fuel - dt * 0.35f).coerceAtLeast(0f)
             } else {
-                // Coast gently to stop + alert player once per 4s
                 if (v.speed > 0f) v.speed = (v.speed - 5.2f * dt).coerceAtLeast(0f)
                 if (outOfFuelCooldown <= 0f) {
                     listener?.onToast("Out of fuel! Stop at a Fuel Station or Respawn")
@@ -539,7 +536,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
             } else if (v.fuel > 0.1f) {
                 reverseHoldTimer += dt
                 if (reverseHoldTimer >= 0.28f) {
-                    v.speed -= spec.acceleration * 0.50f * dt // Reverse after short stop pause
+                    v.speed -= spec.acceleration * 0.50f * dt
                 } else {
                     v.speed = 0f
                 }
@@ -557,7 +554,6 @@ class GameSimulation(var listener: SimEventListener? = null) {
 
         v.speed = v.speed.coerceIn(-maxSpeedMs * 0.28f, maxSpeedMs)
 
-        // Steering response scales naturally with speed
         val speedAbs = abs(v.speed)
         val turnAuthority = (speedAbs / 5f).coerceIn(0f, 1f) * (1f - (speedAbs / 80f).coerceIn(0f, 0.38f))
         val reverseFlip = if (v.speed < -0.2f) -1f else 1f
@@ -585,14 +581,12 @@ class GameSimulation(var listener: SimEventListener? = null) {
             v.z = nextZ
         }
 
-        // Prevent riding deep into the river away from bridges
         if (WorldData.isInDeepWater(v.x, v.z)) {
             v.speed *= 0.65f
             val pushDir = if (v.x > WorldData.RIVER_CENTER_X) 1f else -1f
             v.x += pushDir * 1.4f
         }
 
-        // Vertical height & jump off ramps
         val groundH = WorldData.getDriveHeight(v.x, v.z)
         if (v.y > groundH + 0.12f || v.vy > 0.2f) {
             v.vy -= 19.5f * dt
@@ -614,7 +608,6 @@ class GameSimulation(var listener: SimEventListener? = null) {
             }
         }
 
-        // Bike lean & car body pitch/roll suspension feel (dual-point slope sampling!)
         val targetRoll = if (isBike) {
             steerInput * spec.leanMaxDeg * (speedAbs / 18f).coerceIn(0f, 1f)
         } else {
@@ -640,7 +633,6 @@ class GameSimulation(var listener: SimEventListener? = null) {
             distAccumulatorM = 0f
         }
 
-        // Collisions with other parked/drivable world vehicles (zero-alloc loop)
         for (i in worldVehicles.indices) {
             if (i == activeVehicleIndex) continue
             val other = worldVehicles[i]
@@ -663,7 +655,6 @@ class GameSimulation(var listener: SimEventListener? = null) {
             }
         }
 
-        // Collisions with active traffic vehicles (zero-alloc loop — no filterIndexed!)
         for (i in traffic.indices) {
             if (!trafficActive(i)) continue
             val t = traffic[i]
@@ -783,7 +774,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
                 for (j in traffic.indices) {
                     if (i == j || !trafficActive(j)) continue
                     val o = traffic[j]
-                    if (cos(o.yaw - t.yaw) < -0.5f) continue // ignore oncoming lane
+                    if (cos(o.yaw - t.yaw) < -0.5f) continue
                     val ox = o.x - t.x; val oz = o.z - t.z
                     val od = sqrt(ox * ox + oz * oz)
                     if (od < (t.length + o.length) * 0.5f + 5.5f && od > 0.5f) {
@@ -863,7 +854,6 @@ class GameSimulation(var listener: SimEventListener? = null) {
 
     private fun updatePedestrians(dt: Float) {
         for (p in pedestrians) {
-            // Zero-alloc traffic proximity check inside Highway Town
             if (Town.contains(p.x, p.z)) {
                 var blocked = false
                 for (i in traffic.indices) {
@@ -894,7 +884,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
         }
     }
 
-    private fun updateMissionsAndCoins() {
+    private fun updateMissionsAndCoins(dt: Float) {
         val cur = worldVehicles.getOrNull(activeVehicleIndex)
         val px = if (inVehicle && cur != null) cur.x else playerX
         val pz = if (inVehicle && cur != null) cur.z else playerZ
@@ -914,7 +904,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
         }
 
         val m = activeMission ?: return
-        missionTimeLeft -= 0.016f.coerceAtLeast(0.001f)
+        missionTimeLeft -= dt
         if (missionTimeLeft <= 0f) {
             activeMission = null
             listener?.onMissionFailed(m)
@@ -963,43 +953,93 @@ class GameSimulation(var listener: SimEventListener? = null) {
         val v = worldVehicles.getOrNull(activeVehicleIndex)
         val (targetX, targetY, targetZ, lx, ly, lz) = if (inVehicle && v != null) {
             val fx = sin(v.yaw); val fz = cos(v.yaw)
+            val rx = -fz; val rz = fx
             val isLarge = v.spec.style == VehicleStyle.BUS || v.spec.style == VehicleStyle.TRUCK
-            val dist = when (cameraMode) {
-                CameraMode.CHASE -> if (isLarge) 12.8f else if (v.spec.category == VehicleCategory.BIKE) 6.6f else 8.4f
-                CameraMode.CLOSE -> if (isLarge) 9.4f else 4.4f
-                CameraMode.FAR -> if (isLarge) 17.5f else 11.4f
-            }
-            val height = when (cameraMode) {
-                CameraMode.CHASE -> if (isLarge) 5.2f else 2.85f
-                CameraMode.CLOSE -> if (isLarge) 3.9f else 1.85f
-                CameraMode.FAR -> if (isLarge) 7.4f else 4.8f
-            }
+            val isBike = v.spec.category == VehicleCategory.BIKE
             val speedPull = (abs(v.speed) / 55f).coerceIn(0f, 1.8f)
-            floatArrayOf(
-                v.x - fx * (dist + speedPull),
-                v.y + height,
-                v.z - fz * (dist + speedPull),
-                v.x + fx * 4.5f,
-                v.y + if (isLarge) 2.2f else 1.35f,
-                v.z + fz * 4.5f
-            )
+
+            when (cameraMode) {
+                CameraMode.CHASE -> {
+                    val dist = (if (isLarge) 12.8f else if (isBike) 6.6f else 8.4f) + speedPull
+                    val height = if (isLarge) 5.2f else 2.85f
+                    floatArrayOf(v.x - fx * dist, v.y + height, v.z - fz * dist, v.x + fx * 4.5f, v.y + if (isLarge) 2.2f else 1.35f, v.z + fz * 4.5f)
+                }
+                CameraMode.CLOSE -> {
+                    val dist = (if (isLarge) 9.4f else 4.4f) + speedPull * 0.5f
+                    val height = if (isLarge) 3.9f else 1.85f
+                    floatArrayOf(v.x - fx * dist, v.y + height, v.z - fz * dist, v.x + fx * 5.0f, v.y + if (isLarge) 2.0f else 1.25f, v.z + fz * 5.0f)
+                }
+                CameraMode.FAR -> {
+                    val dist = (if (isLarge) 17.5f else 11.4f) + speedPull
+                    val height = if (isLarge) 7.4f else 4.8f
+                    floatArrayOf(v.x - fx * dist, v.y + height, v.z - fz * dist, v.x + fx * 4.5f, v.y + 1.5f, v.z + fz * 4.5f)
+                }
+                CameraMode.COCKPIT -> {
+                    // Driver POV: bike handlebar eye level, or hood/windshield driver view for cars/bus/truck
+                    val eyeY = if (isBike) v.y + v.spec.seatHeight + 0.62f else v.y + v.spec.seatHeight + 0.72f
+                    val eyeFwd = if (isBike) 0.14f else v.spec.length * 0.24f
+                    val lookAhead = 15f
+                    val lookDrop = if (isBike) 0.30f else 0.20f
+                    floatArrayOf(
+                        v.x + fx * eyeFwd, eyeY, v.z + fz * eyeFwd,
+                        v.x + fx * lookAhead, eyeY - lookDrop, v.z + fz * lookAhead
+                    )
+                }
+                CameraMode.FRONT -> {
+                    // Aage se peeche view — watch the bike/rider/car charging forward!
+                    val dist = if (isLarge) 11.5f else if (isBike) 5.2f else 6.8f
+                    val height = if (isLarge) 3.2f else 1.75f
+                    floatArrayOf(
+                        v.x + fx * dist, v.y + height, v.z + fz * dist,
+                        v.x, v.y + if (isLarge) 1.7f else 1.15f, v.z
+                    )
+                }
+                CameraMode.SIDE -> {
+                    // Side cinematic view showing wheels, body & rider profile!
+                    val sideDist = if (isLarge) 9.8f else if (isBike) 4.8f else 6.2f
+                    val height = if (isLarge) 2.8f else 1.65f
+                    floatArrayOf(
+                        v.x + rx * sideDist - fx * 0.8f, v.y + height, v.z + rz * sideDist - fz * 0.8f,
+                        v.x + fx * 0.6f, v.y + if (isLarge) 1.6f else 1.0f, v.z + fz * 0.6f
+                    )
+                }
+            }
         } else {
             val fx = sin(playerYaw); val fz = cos(playerYaw)
-            floatArrayOf(
-                playerX - fx * 6.2f,
-                playerY + 3.0f,
-                playerZ - fz * 6.2f,
-                playerX + fx * 1.2f,
-                playerY + 1.4f,
-                playerZ + fz * 1.2f
-            )
+            val rx = -fz; val rz = fx
+            when (cameraMode) {
+                CameraMode.COCKPIT -> floatArrayOf(
+                    playerX + fx * 0.22f, playerY + 1.64f, playerZ + fz * 0.22f,
+                    playerX + fx * 10f, playerY + 1.48f, playerZ + fz * 10f
+                )
+                CameraMode.FRONT -> floatArrayOf(
+                    playerX + fx * 4.4f, playerY + 1.75f, playerZ + fz * 4.4f,
+                    playerX, playerY + 1.15f, playerZ
+                )
+                CameraMode.SIDE -> floatArrayOf(
+                    playerX + rx * 4.4f, playerY + 1.75f, playerZ + rz * 4.4f,
+                    playerX, playerY + 1.10f, playerZ
+                )
+                CameraMode.CLOSE -> floatArrayOf(
+                    playerX - fx * 4.0f, playerY + 2.2f, playerZ - fz * 4.0f,
+                    playerX + fx * 1.4f, playerY + 1.3f, playerZ + fz * 1.4f
+                )
+                CameraMode.FAR -> floatArrayOf(
+                    playerX - fx * 9.5f, playerY + 4.4f, playerZ - fz * 9.5f,
+                    playerX + fx * 1.2f, playerY + 1.4f, playerZ + fz * 1.2f
+                )
+                CameraMode.CHASE -> floatArrayOf(
+                    playerX - fx * 6.2f, playerY + 3.0f, playerZ - fz * 6.2f,
+                    playerX + fx * 1.2f, playerY + 1.4f, playerZ + fz * 1.2f
+                )
+            }
         }
 
-        val smooth = (dt * 7.5f).coerceAtMost(1f)
+        val smooth = if (cameraMode == CameraMode.COCKPIT) (dt * 26f).coerceAtMost(1f) else (dt * 8.0f).coerceAtMost(1f)
         camX += (targetX - camX) * smooth
         camY += (targetY - camY) * smooth
         camZ += (targetZ - camZ) * smooth
-        val minCamY = WorldData.getTerrainHeight(camX, camZ) + 1.4f
+        val minCamY = WorldData.getTerrainHeight(camX, camZ) + if (cameraMode == CameraMode.COCKPIT) 0.9f else 1.4f
         if (camY < minCamY) camY = minCamY
         lookX += (lx - lookX) * smooth
         lookY += (ly - lookY) * smooth
