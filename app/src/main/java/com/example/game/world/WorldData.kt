@@ -4,7 +4,6 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -22,6 +21,7 @@ data class MapLandmark(val name: String, val x: Float, val z: Float, val colorHe
 data class CoinSpot(val x: Float, val z: Float)
 data class ParkedVehicleSpot(val vehicleId: String, val x: Float, val z: Float, val yawDeg: Float)
 data class RampDef(val x: Float, val z: Float, val halfW: Float, val length: Float, val height: Float, val yawRad: Float)
+data class RoadRespawnPoint(val x: Float, val z: Float, val yawDeg: Float)
 
 object WorldData {
     const val WORLD_HALF = 215f
@@ -29,7 +29,7 @@ object WorldData {
     const val RIVER_HALF_W = 13f
     const val WATER_LEVEL = -1.6f
 
-    // Fast-travel & map landmark icons
+    // Fast-travel & map landmark icons (Core + Highway Town + Outer Highways)
     val LANDMARKS = listOf(
         MapLandmark("India Gate", 0f, -20f, 0xF5B700, 180f),
         MapLandmark("Modern City", 58f, 18f, 0x35B8FF, -90f),
@@ -38,18 +38,26 @@ object WorldData {
         MapLandmark("River Bridge", -46f, 0f, 0xDCE3ED, 90f),
         MapLandmark("Indian Village", -125f, 10f, 0xFF9F1C, 90f),
         MapLandmark("Jungle Trail", -118f, 122f, 0x22A83C, 0f),
-        MapLandmark("Waterfall Hills", 95f, -148f, 0x4FC3F7, -140f)
+        MapLandmark("Waterfall Hills", 95f, -148f, 0x4FC3F7, -140f),
+        MapLandmark("Highway Town", 560f, 0f, 0xF4A259, 90f),
+        MapLandmark("Town Bus Stand", 650f, 45f, 0x1D7874, 0f),
+        MapLandmark("Town Hospital", 520f, -12f, 0xE52421, 90f),
+        MapLandmark("Town Garage", 760f, 14f, 0x2CC94B, 180f),
+        MapLandmark("North Mountains", 0f, -950f, 0xB8C7DC, 180f)
     )
 
     val SERVICE_ZONES = listOf(
         ServiceZone(48f, -15f, 9f, "City Fuel Station", isFuel = true),
         ServiceZone(-102f, -12f, 8.5f, "Village Fuel Pump", isFuel = true),
         ServiceZone(38f, 48f, 10f, "City Garage", isFuel = false),
-        ServiceZone(-128f, 34f, 9f, "Village Workshop", isFuel = false)
+        ServiceZone(-128f, 34f, 9f, "Village Workshop", isFuel = false),
+        ServiceZone(520f, 30f, 12f, "Town Fuel Pump", isFuel = true),
+        ServiceZone(760f, 16f, 11f, "Town Garage", isFuel = false)
     )
 
     val PARKED_VEHICLES = listOf(
         ParkedVehicleSpot("bike_street", 10f, 14f, 20f),
+        ParkedVehicleSpot("car_auto", -14f, 12f, 25f),
         ParkedVehicleSpot("car_sedan", 28f, 48f, 90f),
         ParkedVehicleSpot("car_suv", -14f, -14f, -45f),
         ParkedVehicleSpot("car_jeep", -118f, 102f, 15f),
@@ -105,9 +113,9 @@ object WorldData {
             WorldWaypoint(-78f, 72f),
             WorldWaypoint(0f, 72f)
         ),
-        // Bus route: highway -> bus stand -> highway
+        // Town Bus route: highway -> bus stand -> highway
         path(675, 3, 675, 45, 625, 45, 625, 3, 480, 3, 480, -3, 800, -3, 800, 3),
-        // North block circuit
+        // Town North block circuit
         path(483, -3, 717, -3, 717, -67, 483, -67)
     )
 
@@ -116,25 +124,33 @@ object WorldData {
     private fun path(vararg p: Int) = List(p.size / 2) { WorldWaypoint(p[it * 2].toFloat(), p[it * 2 + 1].toFloat()) }
 
     val COINS = listOf(
+        // Core City & Ring
         CoinSpot(0f, 26f), CoinSpot(0f, 44f), CoinSpot(0f, 64f),
         CoinSpot(28f, 75f), CoinSpot(54f, 75f), CoinSpot(75f, 48f),
         CoinSpot(75f, 18f), CoinSpot(75f, -32f), CoinSpot(75f, -62f),
         CoinSpot(42f, -75f), CoinSpot(16f, -75f),
+        // Bridge & Village
         CoinSpot(-28f, 0f), CoinSpot(-46f, 0f), CoinSpot(-64f, 0f),
         CoinSpot(-96f, 0f), CoinSpot(-124f, 16f), CoinSpot(-138f, -24f),
+        // Jungle
         CoinSpot(-95f, 75f), CoinSpot(-132f, 98f), CoinSpot(-144f, 132f),
         CoinSpot(-105f, 145f), CoinSpot(-82f, 122f),
-        CoinSpot(95f, -96f), CoinSpot(128f, -124f), CoinSpot(136f, -150f),
-        CoinSpot(96f, -162f), CoinSpot(58f, -166f)
+        // Mountains
+        CoinSpot(96f, -96f), CoinSpot(118f, -118f), CoinSpot(132f, -138f),
+        CoinSpot(105f, -158f), CoinSpot(62f, -165f),
+        // East Highway & Highway Town
+        CoinSpot(180f, 0f), CoinSpot(280f, 0f), CoinSpot(380f, 0f),
+        CoinSpot(480f, 0f), CoinSpot(560f, 0f), CoinSpot(650f, 45f),
+        CoinSpot(720f, 0f), CoinSpot(640f, -70f), CoinSpot(640f, 70f)
     )
 
-    // Precomputed static building & landmark colliders (kept clear of roads!)
+    // Precomputed static building & landmark colliders (matched to WorldMeshes exact positions)
     val COLLIDERS: List<AabbCollider> = buildList {
-        // India Gate monument pillars (you can RIDE right through the iconic central arch!)
+        // India Gate monument pillars (you can RIDE right through the central arch!)
         add(AabbCollider(-8.6f, -3.9f, -23.0f, -17.0f, 22f, "India Gate West Pillar"))
         add(AabbCollider(3.9f, 8.6f, -23.0f, -17.0f, 22f, "India Gate East Pillar"))
 
-        // Modern City skyscrapers (East blocks: X in 20..62, Z in 14..62 and -62..-22)
+        // Modern City skyscrapers (East blocks)
         add(AabbCollider(22f, 36f, -60f, -44f, 38f, "Tower A"))
         add(AabbCollider(42f, 60f, -58f, -42f, 46f, "Tower B"))
         add(AabbCollider(22f, 35f, -38f, -24f, 26f, "Plaza Mall"))
@@ -149,12 +165,33 @@ object WorldData {
         add(AabbCollider(92f, 108f, 52f, 68f, 20f, "Market Complex"))
         add(AabbCollider(92f, 110f, -54f, -36f, 32f, "Metro Heights"))
 
-        // Fuel station canopy pillars
-        add(AabbCollider(43f, 45f, -19f, -17f, 6f, "Fuel Pillar"))
-        add(AabbCollider(51f, 53f, -19f, -17f, 6f, "Fuel Pillar"))
+        // Elevated Highway Flyover cylindrical concrete piers (x=38, z=-28,-12,12,28)
+        for (pz in listOf(-28f, -12f, 12f, 28f)) {
+            add(AabbCollider(36.65f, 39.35f, pz - 1.35f, pz + 1.35f, 8.2f, "Flyover Pier"))
+        }
 
-        // City Garage back wall
+        // City Fuel station canopy pillars
+        add(AabbCollider(43f, 45f, -19f, -17f, 6f, "City Fuel Pillar W"))
+        add(AabbCollider(51f, 53f, -19f, -17f, 6f, "City Fuel Pillar E"))
+
+        // Village Fuel station canopy pillars (center -102, -12)
+        add(AabbCollider(-107.0f, -106.0f, -15.5f, -14.5f, 6f, "Village Fuel Pillar W"))
+        add(AabbCollider(-98.0f, -97.0f, -15.5f, -14.5f, 6f, "Village Fuel Pillar E"))
+
+        // City Garage back wall & front side pillars
         add(AabbCollider(30f, 46f, 56f, 60f, 9f, "Garage Wall"))
+        add(AabbCollider(29.9f, 30.9f, 48.3f, 49.3f, 8f, "Garage Pillar W"))
+        add(AabbCollider(45.1f, 46.1f, 48.3f, 49.3f, 8f, "Garage Pillar E"))
+
+        // Village Workshop building (-128, 38, size 11x6)
+        add(AabbCollider(-133.5f, -122.5f, 35.0f, 41.0f, 7f, "Village Workshop"))
+
+        // Traffic signal poles
+        for (sig in SIGNALS) {
+            val px = sig.x + 7.2f
+            val pz = sig.z + 7.2f
+            add(AabbCollider(px - 0.35f, px + 0.35f, pz - 0.35f, pz + 0.35f, 7f, "Signal Pole"))
+        }
 
         // Village houses (West of river)
         add(AabbCollider(-106f, -94f, 22f, 34f, 7f, "Village House 1"))
@@ -163,6 +200,12 @@ object WorldData {
         add(AabbCollider(-148f, -134f, -54f, -40f, 14f, "Village Temple"))
         add(AabbCollider(-108f, -94f, -42f, -30f, 7f, "Village House 4"))
         add(AabbCollider(-162f, -150f, -14f, -2f, 7f, "Village House 5"))
+
+        // Market stalls
+        add(AabbCollider(-119.9f, -116.1f, 13.0f, 15.0f, 3.6f, "Village Stall 1"))
+        add(AabbCollider(-113.9f, -110.1f, 13.0f, 15.0f, 3.6f, "Village Stall 2"))
+        add(AabbCollider(14.1f, 17.9f, 11.0f, 13.0f, 3.6f, "City Stall 1"))
+        add(AabbCollider(19.1f, 22.9f, 11.0f, 13.0f, 3.6f, "City Stall 2"))
 
         // Jungle shrine
         add(AabbCollider(-115f, -106f, 112f, 121f, 9f, "Jungle Shrine"))
@@ -221,10 +264,9 @@ object WorldData {
             if (!onTrail) h += roll * 0.75f
         }
 
-        // Flatten mountain road terrace smoothly so bike can climb the waterfall viewpoint!
+        // Flatten mountain road terrace smoothly so bike can climb the waterfall viewpoint
         val hillDist = hypot2(x - 100f, z - (-136f))
         if (hillDist < 42f && z < -82f && x > 40f) {
-            // Smooth ramp leading toward waterfall overlook (52, -168)
             val t = ((-82f - z) / 86f).coerceIn(0f, 1f)
             val roadH = t * 9.5f
             val blend = (1f - hillDist / 42f)
@@ -240,7 +282,7 @@ object WorldData {
         if (isOnBridge(x, z)) {
             h = max(h, getBridgeDeckHeight(x))
         }
-        // Stunt ramps!
+        // Stunt ramps
         for (ramp in RAMPS) {
             val dx = x - ramp.x
             val dz = z - ramp.z
@@ -280,9 +322,56 @@ object WorldData {
         return false
     }
 
+    /** Finds nearest drivable road point across Core, Highway Town, and Outer Cross-Highways */
+    fun findNearestRoadPoint(x: Float, z: Float): RoadRespawnPoint {
+        // Inside Highway Town
+        if (Town.contains(x, z)) {
+            val nearestZ = listOf(0f, -70f, 70f).minByOrNull { abs(it - z) } ?: 0f
+            val nearestX = Town.CROSS_X.minByOrNull { abs(it - x) } ?: 560f
+            return if (abs(z - nearestZ) <= abs(x - nearestX)) {
+                RoadRespawnPoint(x.coerceIn(Town.MIN_X + 10f, Town.MAX_X - 10f), nearestZ, 90f)
+            } else {
+                RoadRespawnPoint(nearestX, z.coerceIn(-130f, 130f), 180f)
+            }
+        }
+
+        // Outside the hand-built Core: snap to nearest infinite cross-highway (x=0 or z=0)
+        if (!OuterWorld.isCore(x, z)) {
+            return if (abs(x) <= abs(z)) {
+                RoadRespawnPoint(0f, z, if (z < 0f) 0f else 180f)
+            } else {
+                RoadRespawnPoint(x, 0f, if (x < 0f) 90f else -90f)
+            }
+        }
+
+        // Inside Core
+        val rx = when {
+            x < -60f -> -120f
+            abs(x - 75f) < abs(x) -> 75f
+            else -> 0f
+        }
+        val rz = when {
+            z > 100f -> 138f
+            z > 38f -> 75f
+            z < -38f -> -75f
+            else -> 0f
+        }
+        return RoadRespawnPoint(rx, rz, 180f)
+    }
+
     fun getZoneName(x: Float, z: Float): String = when {
-        Town.contains(x, z) -> "Highway Town"
+        Town.contains(x, z) -> when {
+            x in 590f..700f && z in 6f..64f -> "Town Bus Stand"
+            abs(x - 520f) < 22f && abs(z + 30f) < 20f -> "Town Hospital"
+            abs(x - 520f) < 18f && abs(z - 30f) < 16f -> "Town Fuel Pump"
+            abs(x - 760f) < 18f && abs(z - 28f) < 16f -> "Town Garage"
+            abs(x - 640f) < 26f && abs(z + 100f) < 18f -> "Town School"
+            else -> "Highway Town"
+        }
         !OuterWorld.isCore(x, z) && z < -600f -> "Northern Mountains"
+        !OuterWorld.isCore(x, z) && x > WORLD_HALF -> "East Highway"
+        !OuterWorld.isCore(x, z) && x < -WORLD_HALF -> "West Highway"
+        !OuterWorld.isCore(x, z) && z > WORLD_HALF -> "South Plains"
         !OuterWorld.isCore(x, z) -> "Countryside Highway"
         abs(x - 0f) < 18f && abs(z + 20f) < 18f -> "India Gate"
         abs(x - 48f) < 12f && abs(z + 15f) < 12f -> "Fuel Station"
