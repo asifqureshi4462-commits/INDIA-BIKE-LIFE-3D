@@ -16,6 +16,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -100,16 +101,18 @@ private fun GameRoot(
     onExitApp: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val renderer = remember {
         GameRenderer(
             sim = viewModel.sim,
+            assets = context.assets,
             onWorldReady = { viewModel.onWorldReady() },
             onLoadProgress = { progress, status -> viewModel.onLoadProgress(progress, status) }
         )
     }
 
     Box(modifier = Modifier.fillMaxSize().background(AsphaltObsidian)) {
-        // Persistent live OpenGL ES 3D World View (Frame 1 clears in <5ms so SurfaceSyncGroup never times out!)
+        // Persistent live OpenGL ES 3D World View
         AndroidView(
             factory = { ctx ->
                 GLSurfaceView(ctx).apply {
