@@ -91,10 +91,25 @@ object Town {
         addBox(l.x, h + 0.25f, l.z, l.w + 0.5f, 0.5f, l.d + 0.5f, 0x826C5B, 0f, 0.1f, 0f)      // parapet
         addBox(l.x - l.w / 4, h + 1.2f, l.z, 1.5f, 1.4f, 1.5f, 0x202830, 0f, 0.25f, 0f)         // water tank
         val front = l.z + l.faceZ * (l.d / 2 + 0.06f)
+        addBox(l.x, 0.3f, l.z, l.w + 0.16f, 0.6f, l.d + 0.16f, 0x6B625A, 0f, 0.08f, 0f)        // plinth
+        for (f in 1 until l.floors) addBox(l.x, f * 3.3f, l.z, l.w + 0.24f, 0.16f, l.d + 0.24f, 0xD8D1C3, 0f, 0.1f, 0f) // slab bands
+        // side windows so walls are not blank
+        for (f in 0 until l.floors) for (s in intArrayOf(-1, 1)) for (o in intArrayOf(-1, 1)) {
+            val sx = l.x + s * (l.w / 2 + 0.05f)
+            val sz = l.z + o * l.d / 4
+            addBox(sx, f * 3.3f + 1.9f, sz, 0.1f, 1.3f, 1.2f, 0x23415C, 0f, 0.85f, 0.08f)
+            addBox(sx, f * 3.3f + 2.65f, sz, 0.45f, 0.1f, 1.5f, 0xBDB3A4, 0f, 0.1f, 0f)         // chajja
+        }
+        addBox(l.x + l.w / 4, h + 1.4f, l.z, 2.4f, 2.2f, 2.4f, l.color, 0f, 0.1f, 0f)          // stair room
+        addBox(l.x + l.w / 2 - 0.3f, h / 2, front, 0.14f, h, 0.14f, 0x4A4A4A, 0f, 0.3f, 0f)    // drain pipe
         for (f in 0 until l.floors) {
             var wx = l.x - l.w / 2 + 1.6f
             while (wx < l.x + l.w / 2 - 1f) {
                 addBox(wx, f * 3.3f + 1.9f, front, 1.3f, 1.4f, 0.1f, 0x23415C, 0f, 0.85f, 0.08f)
+                addBox(wx, f * 3.3f + 1.9f, front + l.faceZ * 0.07f, 0.08f, 1.4f, 0.04f, 0xE8E2D5, 0f, 0.2f, 0f)  // frame
+                addBox(wx, f * 3.3f + 2.75f, front + l.faceZ * 0.2f, 1.6f, 0.1f, 0.45f, 0xBDB3A4, 0f, 0.1f, 0f)   // chajja
+                if (f > 0 && ((wx.toInt() + f) and 1) == 0) // AC unit
+                    addBox(wx, f * 3.3f + 0.95f, front + l.faceZ * 0.2f, 0.8f, 0.45f, 0.35f, 0xD9DDE0, 0f, 0.35f, 0f)
                 wx += 2.8f
             }
             if (f > 0 && l.kind == Kind.HOUSE) {
