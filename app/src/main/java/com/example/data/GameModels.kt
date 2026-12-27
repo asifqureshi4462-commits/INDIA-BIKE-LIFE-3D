@@ -501,7 +501,10 @@ enum class SteeringMode(val label: String) {
 enum class CameraMode(val label: String) {
     CHASE("Chase"),
     CLOSE("Close"),
-    FAR("Scenic")
+    FAR("Scenic"),
+    COCKPIT("Driver"),
+    FRONT("Front"),
+    SIDE("Side")
 }
 
 data class GameSettings(
