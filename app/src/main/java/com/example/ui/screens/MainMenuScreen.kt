@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.MissionCatalog
 import com.example.data.VehicleCatalog
 import com.example.ui.GameUiState
 import com.example.ui.theme.AsphaltObsidian
@@ -93,11 +95,11 @@ fun MainMenuScreen(
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .width(310.dp)
+                .fillMaxWidth(0.42f)
+                .widthIn(min = 250.dp, max = 310.dp)
                 .align(Alignment.CenterStart),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Branding header with official logo
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -107,7 +109,7 @@ fun MainMenuScreen(
                     contentDescription = stringResource(id = R.string.cd_official_logo),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(66.dp)
+                        .size(62.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .border(2.dp, BrandGold, RoundedCornerShape(14.dp))
                 )
@@ -116,9 +118,9 @@ fun MainMenuScreen(
                         text = "India Bike Life 3D",
                         style = MaterialTheme.typography.headlineMedium,
                         color = BrandGold,
-                        fontSize = 23.sp
+                        fontSize = 22.sp
                     )
-                    TricolorRibbon(modifier = Modifier.width(150.dp).height(4.dp))
+                    TricolorRibbon(modifier = Modifier.width(140.dp).height(4.dp))
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = stringResource(id = R.string.tagline),
@@ -129,7 +131,6 @@ fun MainMenuScreen(
                 }
             }
 
-            // Primary Menu Stack
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 MenuHeroButton(
                     label = "PLAY",
@@ -197,7 +198,7 @@ fun MainMenuScreen(
             }
         }
 
-        // Top-right Wallet & Progress Pill
+        // Top-right Wallet & Progress Pill (dynamic counts!)
         Row(
             modifier = Modifier.align(Alignment.TopEnd),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -211,7 +212,7 @@ fun MainMenuScreen(
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 Text(
-                    text = "Missions: ${state.save.completedMissionIds.size}/6",
+                    text = "Missions: ${state.save.completedMissionIds.size}/${MissionCatalog.ALL.size}",
                     style = MaterialTheme.typography.labelLarge,
                     color = IndiaWhite
                 )
@@ -240,7 +241,7 @@ fun MainMenuScreen(
             }
         }
 
-        // Bottom-right Active Vehicle Chip (shows right over live orbiting 3D bike!)
+        // Bottom-right Active Vehicle Chip
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -256,7 +257,7 @@ fun MainMenuScreen(
                 color = IndiaWhite
             )
             Text(
-                text = "Top Speed ${activeBike.topSpeedKmh.toInt()} km/h  •  ${state.save.unlockedVehicleIds.size}/11 Unlocked",
+                text = "Top Speed ${activeBike.topSpeedKmh.toInt()} km/h  •  ${state.save.unlockedVehicleIds.size}/${VehicleCatalog.ALL.size} Unlocked",
                 style = MaterialTheme.typography.bodyMedium,
                 color = BrandGold
             )
@@ -299,7 +300,7 @@ private fun MenuHeroButton(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(60.dp)
+            .height(58.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(Brush.horizontalGradient(listOf(accent, accent.copy(alpha = 0.85f))))
             .border(1.5.dp, Color(0xAAFFFFFF), RoundedCornerShape(14.dp))
@@ -309,9 +310,9 @@ private fun MenuHeroButton(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column {
+        Column(modifier = Modifier.weight(1f)) {
             Text(text = label, style = MaterialTheme.typography.headlineMedium, color = textColor)
-            Text(text = subtitle, style = MaterialTheme.typography.labelSmall, color = textColor.copy(alpha = 0.8f))
+            Text(text = subtitle, style = MaterialTheme.typography.labelSmall, color = textColor.copy(alpha = 0.8f), maxLines = 1)
         }
         Box(
             modifier = Modifier
@@ -341,12 +342,12 @@ private fun MenuTileButton(
             .background(GlassOverlayCard)
             .border(1.2.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp)
+            .padding(horizontal = 10.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Icon(imageVector = icon, contentDescription = label, tint = accent, modifier = Modifier.size(20.dp))
+        Icon(imageVector = icon, contentDescription = label, tint = accent, modifier = Modifier.size(18.dp))
         Text(text = label, style = MaterialTheme.typography.labelLarge, color = IndiaWhite, maxLines = 1)
     }
 }
