@@ -168,6 +168,9 @@ class ShaderProgram(vertexSource: String, fragmentSource: String, private val na
                 // Gentle highlight roll-off to keep daylight natural instead of blown-out cartoon neon
                 lit = lit / (vec3(1.0) + max(lit - vec3(0.75), vec3(0.0)) * 0.35);
 
+                float luma = dot(lit, vec3(0.299, 0.587, 0.114));
+                lit = clamp(mix(vec3(luma), lit, 1.12), 0.0, 1.0);
+
                 float dist = length(uCameraPos - vWorldPos);
                 float fog = 1.0 - exp(-pow(max(dist * uFogDensity, 0.0001), 1.65));
                 fog = clamp(fog, 0.0, 1.0) * (1.0 - vMat.y * 0.55);
