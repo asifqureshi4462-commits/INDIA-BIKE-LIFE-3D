@@ -4,6 +4,7 @@ import android.content.res.AssetManager
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
+import android.util.Log
 import com.example.data.GraphicsQuality
 import com.example.data.VehicleCategory
 import com.example.data.VehicleStyle
@@ -40,6 +41,10 @@ class GameRenderer(
     private var glbVehicles: Map<VehicleStyle, GpuMesh> = emptyMap()
     private var glbPlayer: GpuMesh? = null
     private var builtLowQuality = false
+
+    // Diagnostic status shown as a toast once player enters gameplay
+    @Volatile private var glbDiagnosticMsg: String? = null
+    private var glbToastShown = false
 
     // Async off-GL-thread staging so Frame 1 completes in <5ms
     @Volatile private var pendingBitmaps: TextureBitmaps? = null
@@ -84,6 +89,7 @@ class GameRenderer(
         deleteGlResources()
         shadersReady = false
         glbUploaded = false
+        glbToastShown = false
         framesDrawn = 0
         readyFired = false
         released = false
@@ -121,39 +127,70 @@ class GameRenderer(
             if (released || Thread.currentThread().isInterrupted) return@Thread
             pendingEntityCpu = entityCpu
 
-            // Optional real GLB 3D assets from app/src/main/assets/models/
+            // Auto-scan app/src/main/assets/models/ for ANY .glb filenames!
             val glbMap = HashMap<VehicleStyle, CpuMeshData>()
             var playerGlb: CpuMeshData? = null
-            if (assets != null) {
-                onLoadProgress(0.84f, "Loading 3D GLB models...")
-                fun tryLoadVehicle(style: VehicleStyle, targetLen: Float, vararg paths: String) {
-                    val yawFix = GLB_YAW_FIX[style] ?: 0f
-                    for (p in paths) {
-                        if (released || Thread.currentThread().isInterrupted) return
-                        val mesh = GlbLoader.loadFromAssets(assets, p, targetLen, yawFix, preferLod1 = true)
-                        if (mesh != null) {
-                            glbMap[style] = mesh
-                            break
+            var diagMsg: String? = null
+
+            val am = assets
+            if (am == null) {
+                diagMsg = "GLB off: AssetManager null"
+            } else {
+                onLoadProgress(0.84f, "Scanning assets/models/ for GLB files...")
+                val files = GlbLoader.listModelFiles(am)
+                Log.i(TAG, "assets/models/ GLB files found: $files")
+
+                if (files.isEmpty()) {
+                    diagMsg = "No .glb in assets/models/ (built-in meshes active)"
+                } else {
+                    val loadedNames = mutableListOf<String>()
+                    val errors = mutableListOf<String>()
+
+                    for (fileName in files) {
+                        if (released || Thread.currentThread().isInterrupted) return@Thread
+                        val lower = fileName.lowercase()
+                        val fullPath = "models/$fileName"
+
+                        val isPlayer = listOf("char", "player", "human", "man", "lion", "hero", "rider")
+                            .any { lower.contains(it) }
+                        if (isPlayer && playerGlb == null) {
+                            val res = GlbLoader.loadFromAssetsDetailed(am, fullPath, null, PLAYER_GLB_YAW_FIX, preferLod1 = true)
+                            if (res.mesh != null) {
+                                playerGlb = scaleHeightIfNeeded(res.mesh, 1.78f)
+                                loadedNames.add(fileName)
+                            } else {
+                                errors.add(res.status)
+                            }
+                            continue
+                        }
+
+                        val matchedStyle = matchVehicleStyle(lower)
+                        val targetStyle = matchedStyle ?: if (VehicleStyle.SPORTS_BIKE !in glbMap) VehicleStyle.SPORTS_BIKE else null
+                        if (targetStyle != null && targetStyle !in glbMap) {
+                            val targetLen = defaultTargetLength(targetStyle)
+                            val yawFix = GLB_YAW_FIX[targetStyle] ?: 0f
+                            val res = GlbLoader.loadFromAssetsDetailed(am, fullPath, targetLen, yawFix, preferLod1 = true)
+                            if (res.mesh != null) {
+                                glbMap[targetStyle] = res.mesh
+                                val texFlag = if (res.usesTextures) " (no tex UV)" else ""
+                                loadedNames.add("$fileName→${targetStyle.name}$texFlag")
+                            } else {
+                                errors.add(res.status)
+                            }
                         }
                     }
-                }
-                tryLoadVehicle(VehicleStyle.SPORTS_BIKE, 2.24f, "models/patrol_bike.glb", "models/sport_bike.glb")
-                tryLoadVehicle(VehicleStyle.STREET_BIKE, 2.10f, "models/street_bike.glb")
-                tryLoadVehicle(VehicleStyle.CRUISER_BIKE, 2.30f, "models/cruiser_bike.glb")
-                tryLoadVehicle(VehicleStyle.DIRT_BIKE, 2.15f, "models/dirt_bike.glb")
-                tryLoadVehicle(VehicleStyle.SCOOTER, 1.85f, "models/scooter.glb")
-                tryLoadVehicle(VehicleStyle.SUPERBIKE, 2.22f, "models/superbike.glb")
-                tryLoadVehicle(VehicleStyle.SEDAN_CAR, 4.35f, "models/sedan.glb")
-                tryLoadVehicle(VehicleStyle.SUV, 4.70f, "models/suv.glb")
-                tryLoadVehicle(VehicleStyle.JEEP, 3.90f, "models/jeep.glb")
-                tryLoadVehicle(VehicleStyle.BUS, 8.40f, "models/bus.glb")
-                tryLoadVehicle(VehicleStyle.TRUCK, 7.60f, "models/truck.glb")
-                tryLoadVehicle(VehicleStyle.AUTO_RICKSHAW, 2.65f, "models/auto.glb")
 
-                playerGlb = GlbLoader.loadFromAssets(assets, "models/character.glb", targetLengthMeters = null, yawOffsetDeg = PLAYER_GLB_YAW_FIX, preferLod1 = true)
-                    ?.let { scaleHeightIfNeeded(it, 1.78f) }
+                    diagMsg = when {
+                        loadedNames.isNotEmpty() -> "GLB loaded: ${loadedNames.joinToString(", ")}"
+                        errors.isNotEmpty() -> "GLB error: ${errors.first()}"
+                        else -> "GLB skipped (check names in assets/models/)"
+                    }
+                }
             }
+
             if (released || Thread.currentThread().isInterrupted) return@Thread
+            glbDiagnosticMsg = diagMsg
+            Log.i(TAG, "GLB Summary: $diagMsg")
             pendingGlbVehiclesCpu = glbMap
             pendingGlbPlayerCpu = playerGlb
             onLoadProgress(0.92f, "Uploading 3D world to GPU...")
@@ -163,6 +200,37 @@ class GameRenderer(
         }
         loaderThread = thread
         thread.start()
+    }
+
+    private fun matchVehicleStyle(lowerName: String): VehicleStyle? = when {
+        listOf("patrol", "sport", "pulsar", "ninja", "apache", "r1", "cbr").any { lowerName.contains(it) } -> VehicleStyle.SPORTS_BIKE
+        listOf("street", "commuter", "glamour", "splendor").any { lowerName.contains(it) } -> VehicleStyle.STREET_BIKE
+        listOf("cruiser", "chopper", "bullet", "bonneville", "royal").any { lowerName.contains(it) } -> VehicleStyle.CRUISER_BIKE
+        listOf("dirt", "enduro", "adventure", "trail").any { lowerName.contains(it) } -> VehicleStyle.DIRT_BIKE
+        listOf("scooter", "activa", "vespa", "moped").any { lowerName.contains(it) } -> VehicleStyle.SCOOTER
+        listOf("super", "h2", "race").any { lowerName.contains(it) } -> VehicleStyle.SUPERBIKE
+        listOf("auto", "rickshaw", "tuk").any { lowerName.contains(it) } -> VehicleStyle.AUTO_RICKSHAW
+        listOf("bus", "coach").any { lowerName.contains(it) } -> VehicleStyle.BUS
+        listOf("truck", "cargo", "lorry").any { lowerName.contains(it) } -> VehicleStyle.TRUCK
+        listOf("jeep", "offroad").any { lowerName.contains(it) } -> VehicleStyle.JEEP
+        listOf("suv", "thar", "fortuner", "scorpio").any { lowerName.contains(it) } -> VehicleStyle.SUV
+        listOf("sedan", "car", "verna").any { lowerName.contains(it) } -> VehicleStyle.SEDAN_CAR
+        else -> null
+    }
+
+    private fun defaultTargetLength(style: VehicleStyle): Float = when (style) {
+        VehicleStyle.SPORTS_BIKE -> 2.24f
+        VehicleStyle.STREET_BIKE -> 2.10f
+        VehicleStyle.CRUISER_BIKE -> 2.30f
+        VehicleStyle.DIRT_BIKE -> 2.15f
+        VehicleStyle.SCOOTER -> 1.85f
+        VehicleStyle.SUPERBIKE -> 2.22f
+        VehicleStyle.AUTO_RICKSHAW -> 2.65f
+        VehicleStyle.SEDAN_CAR -> 4.35f
+        VehicleStyle.SUV -> 4.70f
+        VehicleStyle.JEEP -> 3.90f
+        VehicleStyle.BUS -> 8.40f
+        VehicleStyle.TRUCK -> 7.60f
     }
 
     /** Scales a character GLB proportionally so its total height is ~1.78 m standing on Y=0. */
@@ -296,11 +364,17 @@ class GameRenderer(
                 glbUploaded = true
                 if (!readyFired) {
                     readyFired = true
-                    onLoadProgress(1f, "Ready to ride!")
+                    onLoadProgress(1f, glbDiagnosticMsg ?: "Ready to ride!")
                     onWorldReady()
                 }
             }
             return
+        }
+
+        // Surface GLB scan result right on the HUD the first time the player taps PLAY
+        if (!glbToastShown && sim.mode == SimMode.PLAYING && glbDiagnosticMsg != null) {
+            glbToastShown = true
+            sim.listener?.onToast(glbDiagnosticMsg!!)
         }
 
         sim.step(dt)
@@ -725,7 +799,6 @@ class GameRenderer(
             em.riderOnBike.draw(aPos, aNormal, aColor, aMat)
         }
 
-        // Dynamic glowing rear brake lights
         if (braking) {
             setTint(0xFF1E1E, 1f)
             val tailZ = -length * 0.485f
@@ -756,7 +829,6 @@ class GameRenderer(
             setTint(0xFFFFFF, 0f)
         }
 
-        // Skip procedural wheels when a complete real GLB model is rendered!
         if (glbMesh == null) {
             val spinDeg = Math.toDegrees(wheelSpinRad.toDouble()).toFloat()
             for ((wIdx, pos) in ms.wheelPositions.withIndex()) {
@@ -830,6 +902,7 @@ class GameRenderer(
     private fun mix(a: Float, b: Float, t: Float): Float = a + (b - a) * t.coerceIn(0f, 1f)
 
     companion object {
+        private const val TAG = "IBL3D-Renderer"
         // Adjust to 90f, -90f, or 180f if a downloaded GLB model faces sideways or backwards
         private const val PLAYER_GLB_YAW_FIX = 0f
         private val GLB_YAW_FIX: Map<VehicleStyle, Float> = mapOf(
