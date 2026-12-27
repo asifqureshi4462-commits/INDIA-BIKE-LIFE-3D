@@ -163,12 +163,28 @@ class WorldMeshes(
             if (h > 19f) return 0x767A7E
             if (h > 11f) return 0x527248
             if (h > 3.5f) return 0x49763E
-            if (x < -64f && z < 76f) return if (((x.toInt() / 16 + z.toInt() / 16) and 1) == 0) 0x798E4F else 0x998C5E
-            if (x < -64f && z >= 76f) return if (((x.toInt() / 14 + z.toInt() / 14) and 1) == 0) 0x2D642F else 0x387039
+
+            // Smooth organic patches (fixes ugly Minecraft-style checkerboard squares!)
+            val patch = sin(x * 0.042f) * cos(z * 0.042f) + sin(x * 0.095f - z * 0.085f) * 0.35f
+            if (x < -64f && z < 76f) {
+                return blendRgb(0x6D8249, 0x8F8A5B, ((patch + 1.1f) * 0.45f).coerceIn(0f, 1f))
+            }
+            if (x < -64f && z >= 76f) {
+                return blendRgb(0x28562A, 0x3A6E38, ((patch + 1.1f) * 0.45f).coerceIn(0f, 1f))
+            }
             if (x > -24f && x < 118f && z > -86f && z < 86f) {
                 return if (abs(x) < 16f && abs(z + 20f) < 16f) 0xC6B28F else 0x587F4D
             }
-            return 0x497642
+            return blendRgb(0x46723E, 0x537D47, ((patch + 1.0f) * 0.45f).coerceIn(0f, 1f))
+        }
+
+        private fun blendRgb(a: Int, b: Int, t: Float): Int {
+            val ar = (a shr 16) and 0xFF; val ag = (a shr 8) and 0xFF; val ab = a and 0xFF
+            val br = (b shr 16) and 0xFF; val bg = (b shr 8) and 0xFF; val bb = b and 0xFF
+            val r = (ar + (br - ar) * t).toInt().coerceIn(0, 255)
+            val g = (ag + (bg - ag) * t).toInt().coerceIn(0, 255)
+            val bl = (ab + (bb - ab) * t).toInt().coerceIn(0, 255)
+            return (r shl 16) or (g shl 8) or bl
         }
 
         private fun buildRoadsAndSidewalks(): CpuMeshData {
@@ -221,13 +237,12 @@ class WorldMeshes(
             addRoadZ(75f, 144f, -78f, 4.8f, false)
             addRoadX(-142f, -74f, 138f, 4.8f, false)
 
-            // Crosswalk zebra stripes at main intersection (0, 0)
             for (s in -4..4 step 2) {
                 mb.addQuad(s - 0.45f, y + 0.04f, -8.5f, s + 0.45f, y + 0.04f, -8.5f, s + 0.45f, y + 0.04f, -6.4f, s - 0.45f, y + 0.04f, -6.4f, whiteLine, 0f, 0.08f, 0.06f)
                 mb.addQuad(s - 0.45f, y + 0.04f, 6.4f, s + 0.45f, y + 0.04f, 6.4f, s + 0.45f, y + 0.04f, 8.5f, s - 0.45f, y + 0.04f, 8.5f, whiteLine, 0f, 0.08f, 0.06f)
             }
 
-            // Subdivided terrain-hugging mountain switchback road (no floating/clipping!)
+            // Subdivided terrain-hugging mountain switchback road
             val hillPts = listOf(Pair(75f, -75f), Pair(96f, -96f), Pair(118f, -118f), Pair(132f, -138f), Pair(105f, -158f), Pair(62f, -165f))
             val subSteps = 8
             for (i in 0 until hillPts.size - 1) {
@@ -264,7 +279,6 @@ class WorldMeshes(
                 }
             }
 
-            // Elevated Highway Flyover deck running North-South over East-Central City
             mb.addBox(38f, 8.2f, 0f, 9.2f, 0.45f, 78f, asphalt, 0f, 0.16f, 0f)
             return mb.buildCpu()
         }
@@ -280,7 +294,6 @@ class WorldMeshes(
             addDetailedTower(mb, 100f, 60f, 15f, 15f, 18f, 0xD6C1A6)
             addDetailedTower(mb, 101f, -45f, 17f, 17f, 30f, 0x446282)
 
-            // Observation Spire Tower
             mb.addCylinderY(98f, 0f, 42f, -6f, 3.2f, 1.0f, 18, 0xC2D0DE, 0f, 0.6f, 0.03f)
             mb.addEllipsoid(98f, 34.8f, -6f, 6.0f, 2.8f, 6.0f, 0xD4DFE9, 10, 18, 0f, 0.78f, 0.05f)
             mb.addCylinderY(98f, 34.0f, 35.6f, -6f, 6.1f, 6.1f, 18, 0x44B6E8, 0f, 0.88f, 0.80f)
@@ -312,12 +325,10 @@ class WorldMeshes(
             mb.addEllipsoid(gx - 3.6f, 14.3f, gz, 1.4f, 1.4f, 2.9f, sandDark, 6, 10, 0f, 0.10f, 0f)
             mb.addEllipsoid(gx + 3.6f, 14.3f, gz, 1.4f, 1.4f, 2.9f, sandDark, 6, 10, 0f, 0.10f, 0f)
 
-            // Village Temple
             mb.addBox(-141f, 3.2f, -47f, 12f, 6.4f, 12f, 0xEAD099, 0f, 0.10f, 0.04f)
             mb.addEllipsoid(-141f, 9.6f, -47f, 4.6f, 4.4f, 4.6f, 0xDF8E36, 10, 14, 0f, 0.18f, 0.06f)
             mb.addCylinderY(-141f, 13.6f, 16.2f, -47f, 1.1f, 0.15f, 10, 0xE8AE08, 0f, 0.80f, 0.22f)
 
-            // Jungle stone shrine
             val jy = WorldData.getTerrainHeight(-110f, 116f)
             mb.addBox(-110f, jy + 2.4f, 116f, 6.5f, 4.8f, 6.5f, 0xBE9F74, 0f, 0.10f, 0.04f)
             mb.addEllipsoid(-110f, jy + 6.4f, 116f, 3.0f, 2.6f, 3.0f, 0xCE7830, 8, 12, 0f, 0.18f, 0.10f)
@@ -337,18 +348,15 @@ class WorldMeshes(
             addMarketStall(mb, 16f, 12f, 0xE27920)
             addMarketStall(mb, 21f, 12f, 0x1E6BB2)
 
-            // City Garage
             mb.addBox(38f, 4.2f, 58f, 16f, 8.4f, 4.0f, 0x263242, 0f, 0.30f, 0.03f)
             mb.addBox(38f, 8.6f, 54f, 16.8f, 1.2f, 12f, 0xE5AE12, 0f, 0.38f, 0.16f)
             mb.addBox(38f, 7.2f, 48.2f, 15.8f, 1.1f, 0.5f, 0xD92B28, 0f, 0.30f, 0.38f)
             mb.addBox(30.4f, 4.0f, 48.8f, 0.8f, 8.0f, 0.8f, 0xD2DAE4, 0f, 0.30f, 0f)
             mb.addBox(45.6f, 4.0f, 48.8f, 0.8f, 8.0f, 0.8f, 0xD2DAE4, 0f, 0.30f, 0f)
 
-            // Village Workshop
             mb.addBox(-128f, 3.0f, 38f, 11f, 6f, 6f, 0x256582, 0f, 0.22f, 0.04f)
             mb.addBox(-128f, 6.2f, 36.5f, 12f, 0.8f, 9f, 0xE5AE12, 0f, 0.30f, 0.12f)
 
-            // Village cows (with horns & tail!)
             addSmoothCow(mb, -88f, -20f, 0.4f)
             addSmoothCow(mb, -92f, 44f, 2.1f)
             addSmoothCow(mb, -124f, -6f, -0.8f)
@@ -380,7 +388,6 @@ class WorldMeshes(
                 mb.addCylinderY(WorldData.RIVER_CENTER_X + 7f, -2.5f, 3.2f, bz + 5.5f, 1.1f, 0.95f, 12, 0x98A1AE, 0f, 0.10f, 0f)
             }
 
-            // Elevated Highway Flyover side walls & cylindrical concrete piers
             mb.addBox(38f, 8.8f, 0f, 0.5f, 1.1f, 78f, 0xCCD4DF, 0f, 0.14f, 0f)
             mb.addBox(33.5f, 8.8f, 0f, 0.5f, 1.1f, 78f, 0xCCD4DF, 0f, 0.14f, 0f)
             mb.addBox(42.5f, 8.8f, 0f, 0.5f, 1.1f, 78f, 0xCCD4DF, 0f, 0.14f, 0f)
@@ -454,7 +461,6 @@ class WorldMeshes(
             mb.addEllipsoid(x, y + 1.05f, z, 0.42f, 0.42f, 0.85f, 0xE4DCCE, 8, 10, 0f, 0.10f, 0f)
             val hx = x + s * 0.92f; val hz = z + c * 0.92f
             mb.addEllipsoid(hx, y + 1.32f, hz, 0.22f, 0.22f, 0.30f, 0xD6CBB8, 7, 10, 0f, 0.10f, 0f)
-            // Small curved horns & tail
             mb.addTube(hx - c * 0.12f, y + 1.48f, hz + s * 0.12f, 0.03f, hx - c * 0.26f, y + 1.62f, hz + s * 0.26f, 0.015f, 0x6E5D4E, 5, 0f, 0.15f, 0f)
             mb.addTube(hx + c * 0.12f, y + 1.48f, hz - s * 0.12f, 0.03f, hx + c * 0.26f, y + 1.62f, hz - s * 0.26f, 0.015f, 0x6E5D4E, 5, 0f, 0.15f, 0f)
             mb.addTube(x - s * 0.78f, y + 1.15f, z - c * 0.78f, 0.035f, x - s * 0.96f, y + 0.58f, z - c * 0.96f, 0.02f, 0x6E5D4E, 5, 0f, 0.1f, 0f)
@@ -519,7 +525,6 @@ class WorldMeshes(
                 val cx1 = WorldData.RIVER_CENTER_X + sin(z1 * 0.018f) * 3.5f
                 mb.addQuad(cx0 - 16f, wl, z0, cx0 + 16f, wl, z0, cx1 + 16f, wl, z1, cx1 - 16f, wl, z1, 0x248CB8, 0f, 0.88f, 0.12f)
             }
-            // Stepped foaming waterfall cascade + rocky cliff ledges + mist puffs
             mb.addQuad(47f, 11f, -164f, 57f, 11f, -164f, 57f, 25f, -173f, 47f, 25f, -173f, 0x5ABCE0, 0f, 0.82f, 0.45f)
             mb.addQuad(45.5f, 0f, -157f, 58.5f, 0f, -157f, 57f, 12f, -164f, 47f, 12f, -164f, 0x8ED8F0, 0f, 0.78f, 0.55f)
             mb.addEllipsoid(52f, 11.4f, -163.5f, 6.2f, 0.9f, 2.2f, 0xD8F0F8, 5, 10, 0f, 0.45f, 0.55f)
@@ -531,7 +536,6 @@ class WorldMeshes(
 
         private fun buildStreetLightsAndSignals(): CpuMeshData {
             val mb = MeshBuilder(4096)
-            // Indian Tricolor Flag with subtle 3-segment wind wave!
             val gx = 0f; val gz = -20f
             mb.addCylinderY(gx - 12.5f, 0f, 22f, gz + 3.5f, 0.22f, 0.12f, 8, 0xDCE3ED, 0f, 0.70f, 0f)
             for (seg in 0 until 4) {
@@ -582,10 +586,8 @@ class WorldMeshes(
             mb.addEllipsoid(0f, 0.22f, 1.82f, 0.76f, 0.48f, 0.68f, 0x166FC4, 6, 10, 0f, 0.90f, 0.22f)
             mb.addTube(0f, 0.25f, -1.2f, 0.28f, 0f, 0.35f, -4.9f, 0.14f, 0x1E2E4A, 8, 0f, 0.55f, 0f)
             mb.addEllipsoid(0f, 0.95f, -5.0f, 0.12f, 0.68f, 0.38f, 0xD92B28, 5, 8, 0f, 0.45f, 0.18f)
-            // Landing skids
             mb.addTube(-0.78f, -0.82f, -0.8f, 0.06f, -0.78f, -0.82f, 1.4f, 0.06f, 0x20262E, 6, 0f, 0.4f, 0f)
             mb.addTube(0.78f, -0.82f, -0.8f, 0.06f, 0.78f, -0.82f, 1.4f, 0.06f, 0x20262E, 6, 0f, 0.4f, 0f)
-            // Mast shaft
             mb.addCylinderY(0f, 0.75f, 1.12f, 0.2f, 0.10f, 0.08f, 8, 0x1E232B, 0f, 0.55f, 0f)
             return mb.buildCpu()
         }
@@ -595,7 +597,6 @@ class WorldMeshes(
             mb.addCylinderY(0f, -0.06f, 0.08f, 0f, 0.22f, 0.18f, 10, 0x232933, 0f, 0.65f, 0f, true, true)
             mb.addBox(0f, 0f, 0f, 7.8f, 0.06f, 0.26f, 0x1C2128, 0f, 0.55f, 0f)
             mb.addBox(0f, 0f, 0f, 0.26f, 0.06f, 7.8f, 0x1C2128, 0f, 0.55f, 0f)
-            // Bright blade tip warnings
             mb.addBox(3.75f, 0.01f, 0f, 0.35f, 0.07f, 0.27f, 0xF5B700, 0f, 0.4f, 0.25f)
             mb.addBox(-3.75f, 0.01f, 0f, 0.35f, 0.07f, 0.27f, 0xF5B700, 0f, 0.4f, 0.25f)
             return mb.buildCpu()
