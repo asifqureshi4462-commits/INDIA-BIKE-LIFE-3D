@@ -36,12 +36,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -49,7 +56,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.game.world.OuterWorld
+import com.example.game.world.Town
 import com.example.game.world.WorldData
 import com.example.ui.GameUiState
 import com.example.ui.MissionResult
@@ -63,6 +73,8 @@ import com.example.ui.theme.IndiaWhite
 import com.example.ui.theme.StrokeGold
 import com.example.ui.theme.StrokeSubtle
 import com.example.ui.theme.TextSecondary
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun PauseOverlay(
@@ -160,6 +172,9 @@ fun FullMapOverlay(
     onFastTravel: (Float, Float, Float, String) -> Unit
 ) {
     val hud = state.hud
+    // 0 = Core, 1 = City + Highway Town (default), 2 = Full 8km World
+    var zoomMode by remember { mutableIntStateOf(1) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -168,7 +183,7 @@ fun FullMapOverlay(
             .padding(16.dp)
     ) {
         Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            // Left: Large World Map Canvas
+            // Left: Interactive Zoomable World Map Canvas
             Box(
                 modifier = Modifier
                     .weight(1.3f)
@@ -176,46 +191,145 @@ fun FullMapOverlay(
                     .clip(RoundedCornerShape(18.dp))
                     .background(Color(0xFF0E1D28))
                     .border(2.dp, BrandGold, RoundedCornerShape(18.dp))
+                    .clipToBounds()
             ) {
-                Canvas(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-                    val scale = minOf(size.width, size.height) / (WorldData.WORLD_HALF * 2.05f)
+                Canvas(modifier = Modifier.fillMaxSize().padding(12.dp).clipToBounds()) {
+                    val (centerWX, centerWZ, spanW, spanH) = when (zoomMode) {
+                        0 -> floatArrayOf(-15f, -5f, WorldData.WORLD_HALF * 2.05f, WorldData.WORLD_HALF * 2.05f)
+                        1 -> floatArrayOf(330f, 0f, 1140f, 680f)
+                        else -> floatArrayOf(0f, 0f, OuterWorld.HALF * 2.05f, OuterWorld.HALF * 2.05f)
+                    }
+                    val scale = minOf(size.width / spanW, size.height / spanH)
                     val cx = size.width * 0.5f
                     val cy = size.height * 0.5f
-                    fun toPt(wx: Float, wz: Float) = Offset(cx + wx * scale, cy + wz * scale)
+                    fun toPt(wx: Float, wz: Float) = Offset(cx + (wx - centerWX) * scale, cy + (wz - centerWZ) * scale)
 
-                    // Biome zones tint
-                    drawRect(Color(0x33246F2A), toPt(-200f, 75f), Size(145f * scale, 130f * scale)) // Jungle
-                    drawRect(Color(0x339F9359), toPt(-200f, -150f), Size(145f * scale, 225f * scale)) // Village
-                    drawRect(Color(0x334E7D44), toPt(20f, -200f), Size(180f * scale, 120f * scale)) // Mountains
+                    // Outer Northern Mountains tint
+                    if (zoomMode == 2) {
+                        drawRect(Color(0x336C8AA8), toPt(-OuterWorld.HALF, -OuterWorld.HALF), Size(OuterWorld.HALF * 2f * scale, (OuterWorld.HALF - 600f) * scale))
+                    }
 
-                    // River
+                    // Core biome zones tint
+                    drawRect(Color(0x33246F2A), toPt(-200f, 75f), Size(145f * scale, 130f * scale))
+                    drawRect(Color(0x339F9359), toPt(-200f, -150f), Size(145f * scale, 225f * scale))
+                    drawRect(Color(0x334E7D44), toPt(20f, -200f), Size(180f * scale, 120f * scale))
+
+                    // Highway Town zone & Bus Stand yard
+                    drawRect(Color(0x3DF4A259), toPt(Town.MIN_X, Town.MIN_Z), Size((Town.MAX_X - Town.MIN_X) * scale, (Town.MAX_Z - Town.MIN_Z) * scale))
+                    drawRect(Color(0x551D7874), toPt(590f, 7f), Size(110f * scale, 55f * scale))
+
+                    // Continuous River
                     val rx = toPt(WorldData.RIVER_CENTER_X, 0f).x
-                    drawRect(Color(0xFF199AD4), Offset(rx - 12f * scale, 0f), Size(24f * scale, size.height))
+                    val riverW = (24f * scale).coerceAtLeast(3f)
+                    drawRect(Color(0xFF199AD4), Offset(rx - riverW * 0.5f, 0f), Size(riverW, size.height))
 
-                    // Roads
+                    // Endless Cross-Highways + Core Roads + Town Streets
                     val rc = Color(0xFF8B99AC)
-                    drawLine(rc, toPt(-152f, 0f), toPt(122f, 0f), 6f)
-                    drawLine(rc, toPt(-146f, 75f), toPt(84f, 75f), 6f)
-                    drawLine(rc, toPt(-8f, -75f), toPt(84f, -75f), 6f)
-                    drawLine(rc, toPt(0f, -84f), toPt(0f, 84f), 6f)
-                    drawLine(rc, toPt(75f, -84f), toPt(75f, 84f), 6f)
-                    drawLine(rc, toPt(-138f, -54f), toPt(-138f, 142f), 4f)
-                    drawLine(rc, toPt(-142f, 138f), toPt(-74f, 138f), 4f)
-                    drawLine(rc, toPt(-78f, 74f), toPt(-78f, 142f), 4f)
+                    val highwayW = if (zoomMode == 2) 3.5f else 5f
+                    drawLine(rc, toPt(-OuterWorld.HALF, 0f), toPt(OuterWorld.HALF, 0f), highwayW)
+                    drawLine(rc, toPt(0f, -OuterWorld.HALF), toPt(0f, OuterWorld.HALF), highwayW)
 
-                    // Landmarks
+                    if (zoomMode < 2) {
+                        val subW = if (zoomMode == 0) 5f else 3f
+                        drawLine(rc, toPt(-146f, 75f), toPt(84f, 75f), subW)
+                        drawLine(rc, toPt(-8f, -75f), toPt(84f, -75f), subW)
+                        drawLine(rc, toPt(75f, -84f), toPt(75f, 84f), subW)
+                        drawLine(rc, toPt(-138f, -54f), toPt(-138f, 142f), subW * 0.8f)
+                        drawLine(rc, toPt(-142f, 138f), toPt(-74f, 138f), subW * 0.8f)
+                        drawLine(rc, toPt(-78f, 74f), toPt(-78f, 142f), subW * 0.8f)
+                        // Mountain switchback road
+                        drawLine(rc, toPt(75f, -75f), toPt(132f, -138f), subW * 0.8f)
+                        drawLine(rc, toPt(132f, -138f), toPt(62f, -165f), subW * 0.8f)
+
+                        for (sz in Town.STREET_Z) {
+                            drawLine(rc, toPt(Town.MIN_X, sz), toPt(Town.MAX_X, sz), subW * 0.8f)
+                        }
+                        for (cxT in Town.CROSS_X) {
+                            drawLine(rc, toPt(cxT, -140f), toPt(cxT, 140f), subW * 0.8f)
+                        }
+                    }
+
+                    // Landmark dots
                     for (lm in WorldData.LANDMARKS) {
-                        drawCircle(Color(lm.colorHex or 0xFF000000.toInt()), radius = 7f, center = toPt(lm.x, lm.z))
+                        val pt = toPt(lm.x, lm.z)
+                        if (pt.x in -6f..size.width + 6f && pt.y in -6f..size.height + 6f) {
+                            drawCircle(Color(lm.colorHex or 0xFF000000.toInt()), radius = if (zoomMode == 2) 5f else 6.5f, center = pt)
+                        }
                     }
 
-                    // Active mission target
+                    // Active mission target (clamped inside map if outside zoom frame)
                     if (hud.activeMissionTitle != null) {
-                        drawCircle(BrandCrimson, radius = 12f, center = toPt(hud.checkpointX, hud.checkpointZ))
+                        val cpPt = toPt(hud.checkpointX, hud.checkpointZ)
+                        val clampedCp = Offset(
+                            cpPt.x.coerceIn(10f, size.width - 10f),
+                            cpPt.y.coerceIn(10f, size.height - 10f)
+                        )
+                        drawCircle(BrandGold, radius = 12f, center = clampedCp, style = Stroke(2.5f))
+                        drawCircle(BrandCrimson, radius = 7f, center = clampedCp)
                     }
 
-                    // Player marker
-                    drawCircle(BrandGold, radius = 8f, center = toPt(hud.playerX, hud.playerZ))
-                    drawCircle(IndiaWhite, radius = 3.5f, center = toPt(hud.playerX, hud.playerZ))
+                    // Player directional arrow (clamped if off-screen)
+                    val pRaw = toPt(hud.playerX, hud.playerZ)
+                    val p = Offset(pRaw.x.coerceIn(10f, size.width - 10f), pRaw.y.coerceIn(10f, size.height - 10f))
+                    val fx = sin(hud.playerYaw); val fz = cos(hud.playerYaw)
+                    val rxv = -fz; val rzv = fx
+                    val tip = Offset(p.x + fx * 11f, p.y + fz * 11f)
+                    val left = Offset(p.x - fx * 7f - rxv * 7f, p.y - fz * 7f - rzv * 7f)
+                    val right = Offset(p.x - fx * 7f + rxv * 7f, p.y - fz * 7f + rzv * 7f)
+                    val path = Path().apply { moveTo(tip.x, tip.y); lineTo(left.x, left.y); lineTo(right.x, right.y); close() }
+                    drawPath(path, BrandGold)
+                    drawCircle(IndiaWhite, radius = 3f, center = p)
+                }
+
+                // Zoom toggle bar (top-left of map)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xD90A121D))
+                        .border(1.dp, StrokeSubtle, RoundedCornerShape(10.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf("CORE", "CITY+TOWN", "8 KM").forEachIndexed { idx, label ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (zoomMode == idx) BrandGold else Color.Transparent)
+                                .clickable { zoomMode = idx }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (zoomMode == idx) AsphaltObsidian else IndiaWhite,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                // Coordinates & Zone Footer
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .background(Color(0xB808111B))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${hud.zoneName.uppercase()}  •  X:${hud.playerX.toInt()}  Z:${hud.playerZ.toInt()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BrandGold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LegendDot("You", BrandGold)
+                        LegendDot("Town", Color(0xFFF4A259))
+                        LegendDot("Target", BrandCrimson)
+                    }
                 }
             }
 
@@ -269,6 +383,14 @@ fun FullMapOverlay(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LegendDot(label: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(color))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontSize = 10.sp)
     }
 }
 
