@@ -6,19 +6,28 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 import kotlin.math.sqrt
+
+data class GlbLoadResult(
+    val mesh: CpuMeshData?,
+    val status: String,
+    val triangleCount: Int = 0,
+    val usesTextures: Boolean = false
+)
 
 /**
  * Lightweight, zero-dependency glTF 2.0 Binary (.glb) loader for OpenGL ES 2.0.
  * Converts GLB node hierarchies & PBR solid materials directly into CpuMeshData
  * (12 floats/vertex: pos.xyz, normal.xyz, color.rgba, mat(spec, emissive)).
  *
- * Automatically:
- *  - Skips collider/shadow/helper nodes.
- *  - Selects LOD1 when multi-LOD meshes exist (smooth mobile FPS), else LOD0 / all meshes.
+ * Improvements:
+ *  - Returns human-readable status message (shown in app so errors are never silent).
+ *  - Auto-retries all nodes if LOD1 selection yields 0 triangles.
+ *  - Detects Draco compression & embedded baseColorTextures cleanly.
  *  - Centers X/Z to 0, aligns bottom (minY) flush to y=0, and optionally normalizes length & yaw.
  */
 object GlbLoader {
@@ -32,6 +41,16 @@ object GlbLoader {
     private const val COMP_UINT = 5125
     private const val MAX_TRIS_SAFE = 120_000
 
+    /** Lists all .glb files inside assets/models/ (case-insensitive check). */
+    fun listModelFiles(assets: AssetManager): List<String> {
+        return runCatching {
+            assets.list("models")
+                ?.filter { it.lowercase().endsWith(".glb") }
+                ?.sorted()
+                ?: emptyList()
+        }.getOrDefault(emptyList())
+    }
+
     fun loadFromAssets(
         assets: AssetManager,
         assetPath: String,
@@ -39,11 +58,21 @@ object GlbLoader {
         yawOffsetDeg: Float = 0f,
         preferLod1: Boolean = true
     ): CpuMeshData? {
+        return loadFromAssetsDetailed(assets, assetPath, targetLengthMeters, yawOffsetDeg, preferLod1).mesh
+    }
+
+    fun loadFromAssetsDetailed(
+        assets: AssetManager,
+        assetPath: String,
+        targetLengthMeters: Float? = null,
+        yawOffsetDeg: Float = 0f,
+        preferLod1: Boolean = true
+    ): GlbLoadResult {
         val bytes = runCatching {
             assets.open(assetPath).use { it.readBytes() }
         }.getOrElse {
             Log.w(TAG, "GLB not found at assets/$assetPath — using fallback mesh.")
-            return null
+            return GlbLoadResult(null, "Missing: $assetPath")
         }
         return parseGlb(bytes, assetPath, targetLengthMeters, yawOffsetDeg, preferLod1)
     }
@@ -54,15 +83,15 @@ object GlbLoader {
         targetLengthMeters: Float?,
         yawOffsetDeg: Float,
         preferLod1: Boolean
-    ): CpuMeshData? {
-        if (bytes.size < 20) return null
+    ): GlbLoadResult {
+        if (bytes.size < 20) return GlbLoadResult(null, "Invalid (too small): $label")
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val magic = buf.int
         val version = buf.int
         val totalLen = buf.int
         if (magic != GLB_MAGIC || version != 2) {
             Log.e(TAG, "Invalid GLB header in $label (magic=$magic, v=$version)")
-            return null
+            return GlbLoadResult(null, "Invalid GLB v$version: $label")
         }
 
         var jsonStr: String? = null
@@ -87,17 +116,43 @@ object GlbLoader {
         }
         if (jsonStr == null || binOffset < 0) {
             Log.e(TAG, "Missing JSON or BIN chunk in $label")
-            return null
+            return GlbLoadResult(null, "Corrupt GLB chunks: $label")
         }
 
-        val root = JSONObject(jsonStr)
-        val nodes = root.optJSONArray("nodes") ?: return null
-        val meshes = root.optJSONArray("meshes") ?: return null
-        val accessors = root.optJSONArray("accessors") ?: return null
-        val bufferViews = root.optJSONArray("bufferViews") ?: return null
+        val root = runCatching { JSONObject(jsonStr) }.getOrElse {
+            return GlbLoadResult(null, "Bad GLB JSON: $label")
+        }
+
+        // Detect Draco compression (unsupported in lightweight loader)
+        val extRequired = root.optJSONArray("extensionsRequired")
+        if (extRequired != null) {
+            for (i in 0 until extRequired.length()) {
+                val ext = extRequired.optString(i)
+                if (ext.contains("draco", ignoreCase = true)) {
+                    Log.e(TAG, "Draco compressed GLB not supported: $label")
+                    return GlbLoadResult(null, "Draco compressed (re-export uncompressed): $label")
+                }
+            }
+        }
+
+        val nodes = root.optJSONArray("nodes") ?: return GlbLoadResult(null, "No nodes in $label")
+        val meshes = root.optJSONArray("meshes") ?: return GlbLoadResult(null, "No meshes in $label")
+        val accessors = root.optJSONArray("accessors") ?: return GlbLoadResult(null, "No accessors in $label")
+        val bufferViews = root.optJSONArray("bufferViews") ?: return GlbLoadResult(null, "No bufferViews in $label")
         val materials = root.optJSONArray("materials")
 
-        // Detect multi-LOD naming so we never render LOD0 + LOD1 + LOD2 stacked together
+        // Detect if model uses image textures instead of solid baseColorFactor
+        var usesTextures = false
+        if (materials != null) {
+            for (i in 0 until materials.length()) {
+                val pbr = materials.optJSONObject(i)?.optJSONObject("pbrMetallicRoughness")
+                if (pbr?.has("baseColorTexture") == true) {
+                    usesTextures = true
+                    break
+                }
+            }
+        }
+
         var hasLod0 = false
         var hasLod1 = false
         for (i in 0 until nodes.length()) {
@@ -105,17 +160,56 @@ object GlbLoader {
             if (name.contains("lod0") || name.contains("lod_0")) hasLod0 = true
             if (name.contains("lod1") || name.contains("lod_1")) hasLod1 = true
         }
-        val activeLod = when {
+        val initialLod = when {
             preferLod1 && hasLod1 -> 1
             hasLod0 -> 0
             hasLod1 -> 1
             else -> -1
         }
 
-        val binBuf = ByteBuffer.wrap(bytes, binOffset, binLen).order(ByteOrder.LITTLE_ENDIAN).slice()
+        val binBuf = ByteBuffer.wrap(bytes, binOffset, binLen)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .slice()
             .order(ByteOrder.LITTLE_ENDIAN)
 
-        val mb = MeshBuilder(initialFloats = 120_000)
+        // Try selected LOD first; if it yields 0 tris, automatically retry all mesh nodes!
+        var parsed = buildMeshWithLod(root, nodes, meshes, accessors, bufferViews, materials, binBuf, initialLod)
+        var usedLod = initialLod
+        if (parsed.second == 0 && initialLod != -1) {
+            Log.w(TAG, "LOD=$initialLod produced 0 tris in $label; retrying with all nodes...")
+            parsed = buildMeshWithLod(root, nodes, meshes, accessors, bufferViews, materials, binBuf, -1)
+            usedLod = -1
+        }
+
+        val mb = parsed.first
+        val trisEmitted = parsed.second
+        if (trisEmitted == 0) {
+            Log.w(TAG, "No triangles parsed from $label")
+            return GlbLoadResult(null, "0 triangles parsed: $label", 0, usesTextures)
+        }
+
+        val normalized = normalizeTransform(mb.buildCpu(), targetLengthMeters, yawOffsetDeg)
+        val texNote = if (usesTextures) " [uses tex]" else ""
+        Log.i(TAG, "Loaded GLB $label -> $trisEmitted tris (LOD=$usedLod)$texNote")
+        return GlbLoadResult(
+            mesh = normalized,
+            status = "Loaded $label ($trisEmitted tris, LOD=$usedLod)$texNote",
+            triangleCount = trisEmitted,
+            usesTextures = usesTextures
+        )
+    }
+
+    private fun buildMeshWithLod(
+        root: JSONObject,
+        nodes: JSONArray,
+        meshes: JSONArray,
+        accessors: JSONArray,
+        bufferViews: JSONArray,
+        materials: JSONArray?,
+        binBuf: ByteBuffer,
+        activeLod: Int
+    ): Pair<MeshBuilder, Int> {
+        val mb = MeshBuilder(initialFloats = 240_000)
         var trisEmitted = 0
 
         fun matFromNode(node: JSONObject): FloatArray {
@@ -177,7 +271,6 @@ object GlbLoader {
                         val normals = if (normAcc != null) readVec3Floats(normAcc, bufferViews, binBuf) else null
                         val vColors = if (colAcc != null) readVec3Or4Colors(colAcc, bufferViews, binBuf) else null
 
-                        // Material PBR approximation
                         var cr = 0.78f; var cg = 0.78f; var cb = 0.78f
                         var spec = 0.45f; var emissive = 0f
                         if (prim.has("material") && materials != null) {
@@ -250,7 +343,6 @@ object GlbLoader {
                                 c2r = cr; c2g = cg; c2b = cb
                             }
 
-                            // paintable = 0f preserves real multi-part GLB colors (black/white/red/blue lights!)
                             mb.addVertex(p0[0], p0[1], p0[2], n0[0], n0[1], n0[2], c0r, c0g, c0b, 0f, spec, emissive)
                             mb.addVertex(p1[0], p1[1], p1[2], n1[0], n1[1], n1[2], c1r, c1g, c1b, 0f, spec, emissive)
                             mb.addVertex(p2[0], p2[1], p2[2], n2[0], n2[1], n2[2], c2r, c2g, c2b, 0f, spec, emissive)
@@ -286,16 +378,7 @@ object GlbLoader {
                 visitNode(i, identity, false)
             }
         }
-
-        if (trisEmitted == 0) {
-            Log.w(TAG, "No triangles parsed from $label")
-            return null
-        }
-
-        val raw = mb.buildCpu()
-        val normalized = normalizeTransform(raw, targetLengthMeters, yawOffsetDeg)
-        Log.i(TAG, "Loaded GLB $label -> $trisEmitted tris (LOD=$activeLod)")
-        return normalized
+        return mb to trisEmitted
     }
 
     /** Centers X/Z, puts bottom flush at Y=0, optional yaw turn & uniform target length scaling. */
@@ -315,13 +398,11 @@ object GlbLoader {
         }
         val cx = (minX + maxX) * 0.5f
         val cz = (minZ + maxZ) * 0.5f
-        val spanX = maxX - minX
-        val spanZ = maxZ - minZ
-        val curLen = max(spanX, spanZ).coerceAtLeast(0.01f)
+        val curLen = max(maxX - minX, maxZ - minZ).coerceAtLeast(0.01f)
         val scale = if (targetLength != null && targetLength > 0.1f) targetLength / curLen else 1f
         val rad = Math.toRadians(yawDeg.toDouble())
-        val cy = kotlin.math.cos(rad).toFloat()
-        val sy = kotlin.math.sin(rad).toFloat()
+        val cy = cos(rad).toFloat()
+        val sy = sin(rad).toFloat()
 
         i = 0
         while (i < d.size) {
@@ -333,9 +414,16 @@ object GlbLoader {
             d[i + 2] = -x * sy + z * cy
 
             val nx = d[i + 3]; val ny = d[i + 4]; val nz = d[i + 5]
-            d[i + 3] = nx * cy + nz * sy
-            d[i + 4] = ny
-            d[i + 5] = -nx * sy + nz * cy
+            val rnx = nx * cy + nz * sy
+            val rnz = -nx * sy + nz * cy
+            val nl = sqrt(rnx * rnx + ny * ny + rnz * rnz)
+            if (nl > 1e-5f) {
+                d[i + 3] = rnx / nl
+                d[i + 4] = ny / nl
+                d[i + 5] = rnz / nl
+            } else {
+                d[i + 3] = 0f; d[i + 4] = 1f; d[i + 5] = 0f
+            }
             i += stride
         }
         return mesh
