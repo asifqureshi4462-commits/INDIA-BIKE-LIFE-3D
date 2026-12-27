@@ -9,26 +9,41 @@ import java.nio.ByteOrder
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+data class GlbWheelPart(
+    val mesh: CpuMeshData,
+    val posX: Float,
+    val posY: Float,
+    val posZ: Float,
+    val isFront: Boolean
+)
+
+data class GlbVehicleParts(
+    val body: CpuMeshData,
+    val wheels: List<GlbWheelPart>
+)
 
 data class GlbLoadResult(
     val mesh: CpuMeshData?,
     val status: String,
     val triangleCount: Int = 0,
-    val usesTextures: Boolean = false
+    val usesTextures: Boolean = false,
+    val parts: GlbVehicleParts? = null
 )
 
 /**
  * Lightweight, zero-dependency glTF 2.0 Binary (.glb) loader for OpenGL ES 2.0.
- * Converts GLB node hierarchies & PBR solid materials directly into CpuMeshData
- * (12 floats/vertex: pos.xyz, normal.xyz, color.rgba, mat(spec, emissive)).
  *
- * Improvements:
- *  - Returns human-readable status message (shown in app so errors are never silent).
+ * Features:
+ *  - Splits wheel nodes (tire + rim + disc) into separate GlbWheelPart meshes centered
+ *    at each wheel's exact axle pivot so front wheels steer & all wheels spin!
+ *  - Converts glTF linear PBR baseColorFactor -> sRGB so bikes aren't crushed dark.
  *  - Auto-retries all nodes if LOD1 selection yields 0 triangles.
  *  - Detects Draco compression & embedded baseColorTextures cleanly.
- *  - Centers X/Z to 0, aligns bottom (minY) flush to y=0, and optionally normalizes length & yaw.
+ *  - Centers X/Z to 0, aligns bottom (minY) flush to y=0, normalizes length & yaw.
  */
 object GlbLoader {
     private const val TAG = "IBL3D-GlbLoader"
@@ -41,7 +56,6 @@ object GlbLoader {
     private const val COMP_UINT = 5125
     private const val MAX_TRIS_SAFE = 120_000
 
-    /** Lists all .glb files inside assets/models/ (case-insensitive check). */
     fun listModelFiles(assets: AssetManager): List<String> {
         return runCatching {
             assets.list("models")
@@ -66,7 +80,8 @@ object GlbLoader {
         assetPath: String,
         targetLengthMeters: Float? = null,
         yawOffsetDeg: Float = 0f,
-        preferLod1: Boolean = true
+        preferLod1: Boolean = true,
+        splitWheels: Boolean = false
     ): GlbLoadResult {
         val bytes = runCatching {
             assets.open(assetPath).use { it.readBytes() }
@@ -74,7 +89,40 @@ object GlbLoader {
             Log.w(TAG, "GLB not found at assets/$assetPath — using fallback mesh.")
             return GlbLoadResult(null, "Missing: $assetPath")
         }
-        return parseGlb(bytes, assetPath, targetLengthMeters, yawOffsetDeg, preferLod1)
+        return parseGlb(bytes, assetPath, targetLengthMeters, yawOffsetDeg, preferLod1, splitWheels)
+    }
+
+    private class RawWheel(
+        val nameLower: String,
+        val mb: MeshBuilder = MeshBuilder(initialFloats = 40_000)
+    )
+
+    private fun isWheelNodeName(nameLower: String): Boolean {
+        val looksLikeWheel = nameLower.contains("wheel") ||
+            nameLower.contains("tyre") ||
+            nameLower.contains("tire")
+        if (!looksLikeWheel) return false
+        val excluded = nameLower.contains("well") ||
+            nameLower.contains("steering") ||
+            nameLower.contains("steer_wheel") ||
+            nameLower.contains("flywheel") ||
+            nameLower.contains("spare") ||
+            nameLower.contains("arch") ||
+            nameLower.contains("fender") ||
+            nameLower.contains("mudguard") ||
+            nameLower.contains("guard") ||
+            nameLower.contains("cover") ||
+            nameLower.contains("housing")
+        return !excluded
+    }
+
+    private fun linearToSrgb(c: Float): Float {
+        val v = c.coerceIn(0f, 1f)
+        return if (v <= 0.0031308f) {
+            v * 12.92f
+        } else {
+            (1.055f * v.toDouble().pow(1.0 / 2.4).toFloat() - 0.055f).coerceIn(0f, 1f)
+        }
     }
 
     private fun parseGlb(
@@ -82,7 +130,8 @@ object GlbLoader {
         label: String,
         targetLengthMeters: Float?,
         yawOffsetDeg: Float,
-        preferLod1: Boolean
+        preferLod1: Boolean,
+        splitWheels: Boolean
     ): GlbLoadResult {
         if (bytes.size < 20) return GlbLoadResult(null, "Invalid (too small): $label")
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -123,7 +172,6 @@ object GlbLoader {
             return GlbLoadResult(null, "Bad GLB JSON: $label")
         }
 
-        // Detect Draco compression (unsupported in lightweight loader)
         val extRequired = root.optJSONArray("extensionsRequired")
         if (extRequired != null) {
             for (i in 0 until extRequired.length()) {
@@ -141,7 +189,6 @@ object GlbLoader {
         val bufferViews = root.optJSONArray("bufferViews") ?: return GlbLoadResult(null, "No bufferViews in $label")
         val materials = root.optJSONArray("materials")
 
-        // Detect if model uses image textures instead of solid baseColorFactor
         var usesTextures = false
         if (materials != null) {
             for (i in 0 until materials.length()) {
@@ -172,34 +219,106 @@ object GlbLoader {
             .slice()
             .order(ByteOrder.LITTLE_ENDIAN)
 
-        // Try selected LOD first; if it yields 0 tris, automatically retry all mesh nodes!
-        var parsed = buildMeshWithLod(root, nodes, meshes, accessors, bufferViews, materials, binBuf, initialLod)
+        var parsed = buildPartsWithLod(root, nodes, meshes, accessors, bufferViews, materials, binBuf, initialLod, splitWheels)
         var usedLod = initialLod
-        if (parsed.second == 0 && initialLod != -1) {
+        if (parsed.totalTris == 0 && initialLod != -1) {
             Log.w(TAG, "LOD=$initialLod produced 0 tris in $label; retrying with all nodes...")
-            parsed = buildMeshWithLod(root, nodes, meshes, accessors, bufferViews, materials, binBuf, -1)
+            parsed = buildPartsWithLod(root, nodes, meshes, accessors, bufferViews, materials, binBuf, -1, splitWheels)
             usedLod = -1
         }
 
-        val mb = parsed.first
-        val trisEmitted = parsed.second
-        if (trisEmitted == 0) {
+        if (parsed.totalTris == 0) {
             Log.w(TAG, "No triangles parsed from $label")
             return GlbLoadResult(null, "0 triangles parsed: $label", 0, usesTextures)
         }
 
-        val normalized = normalizeTransform(mb.buildCpu(), targetLengthMeters, yawOffsetDeg)
+        // Compute global bounding box across body + all wheels together
+        val rawBody = parsed.bodyMb.buildCpu()
+        val rawWheels = parsed.wheels.filter { it.mb.vertexCount() > 0 }.map { it.nameLower to it.mb.buildCpu() }
+
+        var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
+        var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+        var minZ = Float.MAX_VALUE; var maxZ = -Float.MAX_VALUE
+        fun expandBounds(d: FloatArray) {
+            val stride = GpuMesh.FLOATS_PER_VERTEX
+            var i = 0
+            while (i < d.size) {
+                val x = d[i]; val y = d[i + 1]; val z = d[i + 2]
+                if (x < minX) minX = x; if (x > maxX) maxX = x
+                if (y < minY) minY = y; if (y > maxY) maxY = y
+                if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+                i += stride
+            }
+        }
+        expandBounds(rawBody.data)
+        rawWheels.forEach { expandBounds(it.second.data) }
+
+        val cx = (minX + maxX) * 0.5f
+        val cz = (minZ + maxZ) * 0.5f
+        val curLen = max(maxX - minX, maxZ - minZ).coerceAtLeast(0.01f)
+        val scale = if (targetLengthMeters != null && targetLengthMeters > 0.1f) targetLengthMeters / curLen else 1f
+        val rad = Math.toRadians(yawOffsetDeg.toDouble())
+        val cy = cos(rad).toFloat()
+        val sy = sin(rad).toFloat()
+
+        // Normalize body in vehicle space (Y=0 at bottom of tyres, centered X/Z)
+        transformMeshInPlace(rawBody, cx, minY, cz, scale, cy, sy)
+
+        // Normalize each wheel around its own axle pivot (0,0,0) so it spins cleanly without wobble!
+        val wheelParts = rawWheels.map { (nameLower, wCpu) ->
+            val d = wCpu.data
+            val stride = GpuMesh.FLOATS_PER_VERTEX
+            var wMinX = Float.MAX_VALUE; var wMaxX = -Float.MAX_VALUE
+            var wMinY = Float.MAX_VALUE; var wMaxY = -Float.MAX_VALUE
+            var wMinZ = Float.MAX_VALUE; var wMaxZ = -Float.MAX_VALUE
+            var i = 0
+            while (i < d.size) {
+                val x = d[i]; val y = d[i + 1]; val z = d[i + 2]
+                if (x < wMinX) wMinX = x; if (x > wMaxX) wMaxX = x
+                if (y < wMinY) wMinY = y; if (y > wMaxY) wMaxY = y
+                if (z < wMinZ) wMinZ = z; if (z > wMaxZ) wMaxZ = z
+                i += stride
+            }
+            val wcx = (wMinX + wMaxX) * 0.5f
+            val wcy = (wMinY + wMaxY) * 0.5f
+            val wcz = (wMinZ + wMaxZ) * 0.5f
+
+            // Wheel center position in normalized vehicle space
+            val px = (wcx - cx) * scale
+            val py = (wcy - minY) * scale
+            val pz = (wcz - cz) * scale
+            val posX = px * cy + pz * sy
+            val posZ = -px * sy + pz * cy
+
+            // Transform wheel vertices relative to its own axle center (0,0,0)
+            transformMeshInPlace(wCpu, wcx, wcy, wcz, scale, cy, sy)
+
+            val isFront = when {
+                nameLower.contains("front") || nameLower.contains("_fr") || nameLower.contains("_fl") || nameLower.contains("steer") -> true
+                nameLower.contains("rear") || nameLower.contains("back") || nameLower.contains("_rr") || nameLower.contains("_rl") -> false
+                else -> posZ > 0f
+            }
+            GlbWheelPart(wCpu, posX, py, posZ, isFront)
+        }
+
         val texNote = if (usesTextures) " [uses tex]" else ""
-        Log.i(TAG, "Loaded GLB $label -> $trisEmitted tris (LOD=$usedLod)$texNote")
+        Log.i(TAG, "Loaded GLB $label -> ${parsed.totalTris} tris, ${wheelParts.size} wheel parts (LOD=$usedLod)$texNote")
         return GlbLoadResult(
-            mesh = normalized,
-            status = "Loaded $label ($trisEmitted tris, LOD=$usedLod)$texNote",
-            triangleCount = trisEmitted,
-            usesTextures = usesTextures
+            mesh = rawBody,
+            status = "Loaded $label (${parsed.totalTris} tris, ${wheelParts.size} wheels)$texNote",
+            triangleCount = parsed.totalTris,
+            usesTextures = usesTextures,
+            parts = GlbVehicleParts(rawBody, wheelParts)
         )
     }
 
-    private fun buildMeshWithLod(
+    private class ParsedParts(
+        val bodyMb: MeshBuilder,
+        val wheels: List<RawWheel>,
+        val totalTris: Int
+    )
+
+    private fun buildPartsWithLod(
         root: JSONObject,
         nodes: JSONArray,
         meshes: JSONArray,
@@ -207,9 +326,11 @@ object GlbLoader {
         bufferViews: JSONArray,
         materials: JSONArray?,
         binBuf: ByteBuffer,
-        activeLod: Int
-    ): Pair<MeshBuilder, Int> {
-        val mb = MeshBuilder(initialFloats = 240_000)
+        activeLod: Int,
+        splitWheels: Boolean
+    ): ParsedParts {
+        val bodyMb = MeshBuilder(initialFloats = 200_000)
+        val wheels = mutableListOf<RawWheel>()
         var trisEmitted = 0
 
         fun matFromNode(node: JSONObject): FloatArray {
@@ -243,13 +364,20 @@ object GlbLoader {
             return false
         }
 
-        fun visitNode(nodeIdx: Int, parentWorld: FloatArray, skippedByLod: Boolean) {
+        fun visitNode(nodeIdx: Int, parentWorld: FloatArray, skippedByLod: Boolean, activeWheel: RawWheel?) {
             if (trisEmitted >= MAX_TRIS_SAFE) return
             val node = nodes.optJSONObject(nodeIdx) ?: return
             val nameLower = node.optString("name", "").lowercase()
             val skip = skippedByLod || shouldSkipNode(nameLower)
             val local = matFromNode(node)
             val world = mulMat4(parentWorld, local)
+
+            val wheelForSubtree = if (!skip && splitWheels && activeWheel == null && isWheelNodeName(nameLower)) {
+                RawWheel(nameLower).also { wheels.add(it) }
+            } else {
+                activeWheel
+            }
+            val targetMb = wheelForSubtree?.mb ?: bodyMb
 
             if (!skip && node.has("mesh")) {
                 val mesh = meshes.optJSONObject(node.getInt("mesh"))
@@ -259,7 +387,7 @@ object GlbLoader {
                         if (trisEmitted >= MAX_TRIS_SAFE) break
                         val prim = prims.optJSONObject(pIdx) ?: continue
                         val mode = prim.optInt("mode", 4)
-                        if (mode != 4) continue // TRIANGLES only
+                        if (mode != 4) continue
                         val attrs = prim.optJSONObject("attributes") ?: continue
                         if (!attrs.has("POSITION")) continue
 
@@ -280,22 +408,29 @@ object GlbLoader {
                                 if (pbr != null) {
                                     val bcf = pbr.optJSONArray("baseColorFactor")
                                     if (bcf != null && bcf.length() >= 3) {
-                                        cr = bcf.getDouble(0).toFloat().coerceIn(0f, 1f)
-                                        cg = bcf.getDouble(1).toFloat().coerceIn(0f, 1f)
-                                        cb = bcf.getDouble(2).toFloat().coerceIn(0f, 1f)
+                                        // Convert glTF LINEAR baseColor -> sRGB so dark paints & chrome look right!
+                                        cr = linearToSrgb(bcf.getDouble(0).toFloat())
+                                        cg = linearToSrgb(bcf.getDouble(1).toFloat())
+                                        cb = linearToSrgb(bcf.getDouble(2).toFloat())
                                     }
                                     val metallic = pbr.optDouble("metallicFactor", 0.2).toFloat().coerceIn(0f, 1f)
                                     val rough = pbr.optDouble("roughnessFactor", 0.55).toFloat().coerceIn(0f, 1f)
-                                    spec = ((1f - rough) * 0.78f + metallic * 0.22f).coerceIn(0.05f, 0.96f)
+                                    spec = ((1f - rough) * 0.75f + metallic * 0.25f).coerceIn(0.08f, 0.96f)
+                                    // Slightly brighten pure metallic chrome/steel bases under ES 2.0 diffuse lighting
+                                    if (metallic > 0.6f) {
+                                        cr = max(cr, 0.48f)
+                                        cg = max(cg, 0.48f)
+                                        cb = max(cb, 0.50f)
+                                    }
                                 }
                                 val ef = mat.optJSONArray("emissiveFactor")
                                 if (ef != null && ef.length() >= 3) {
-                                    val er = ef.getDouble(0).toFloat()
-                                    val eg = ef.getDouble(1).toFloat()
-                                    val eb = ef.getDouble(2).toFloat()
-                                    emissive = max(er, max(eg, eb)).coerceIn(0f, 1.5f)
+                                    val er = linearToSrgb(ef.getDouble(0).toFloat())
+                                    val eg = linearToSrgb(ef.getDouble(1).toFloat())
+                                    val eb = linearToSrgb(ef.getDouble(2).toFloat())
+                                    emissive = max(er, max(eg, eb)).coerceIn(0f, 1.4f)
                                     if (emissive > 0.15f && cr < 0.2f && cg < 0.2f && cb < 0.2f) {
-                                        cr = er.coerceIn(0f, 1f); cg = eg.coerceIn(0f, 1f); cb = eb.coerceIn(0f, 1f)
+                                        cr = er; cg = eg; cb = eb
                                     }
                                 }
                             }
@@ -343,9 +478,9 @@ object GlbLoader {
                                 c2r = cr; c2g = cg; c2b = cb
                             }
 
-                            mb.addVertex(p0[0], p0[1], p0[2], n0[0], n0[1], n0[2], c0r, c0g, c0b, 0f, spec, emissive)
-                            mb.addVertex(p1[0], p1[1], p1[2], n1[0], n1[1], n1[2], c1r, c1g, c1b, 0f, spec, emissive)
-                            mb.addVertex(p2[0], p2[1], p2[2], n2[0], n2[1], n2[2], c2r, c2g, c2b, 0f, spec, emissive)
+                            targetMb.addVertex(p0[0], p0[1], p0[2], n0[0], n0[1], n0[2], c0r, c0g, c0b, 0f, spec, emissive)
+                            targetMb.addVertex(p1[0], p1[1], p1[2], n1[0], n1[1], n1[2], c1r, c1g, c1b, 0f, spec, emissive)
+                            targetMb.addVertex(p2[0], p2[1], p2[2], n2[0], n2[1], n2[2], c2r, c2g, c2b, 0f, spec, emissive)
                             trisEmitted++
                         }
                     }
@@ -355,7 +490,7 @@ object GlbLoader {
             val children = node.optJSONArray("children")
             if (children != null) {
                 for (c in 0 until children.length()) {
-                    visitNode(children.getInt(c), world, skip)
+                    visitNode(children.getInt(c), world, skip, wheelForSubtree)
                 }
             }
         }
@@ -371,44 +506,28 @@ object GlbLoader {
         val rootNodes = scenes?.optJSONObject(sceneIdx)?.optJSONArray("nodes")
         if (rootNodes != null) {
             for (i in 0 until rootNodes.length()) {
-                visitNode(rootNodes.getInt(i), identity, false)
+                visitNode(rootNodes.getInt(i), identity, false, null)
             }
         } else {
             for (i in 0 until nodes.length()) {
-                visitNode(i, identity, false)
+                visitNode(i, identity, false, null)
             }
         }
-        return mb to trisEmitted
+        return ParsedParts(bodyMb, wheels, trisEmitted)
     }
 
-    /** Centers X/Z, puts bottom flush at Y=0, optional yaw turn & uniform target length scaling. */
-    private fun normalizeTransform(mesh: CpuMeshData, targetLength: Float?, yawDeg: Float): CpuMeshData {
+    private fun transformMeshInPlace(
+        mesh: CpuMeshData,
+        ox: Float, oy: Float, oz: Float,
+        scale: Float, cy: Float, sy: Float
+    ) {
         val d = mesh.data
         val stride = GpuMesh.FLOATS_PER_VERTEX
-        var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
-        var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
-        var minZ = Float.MAX_VALUE; var maxZ = -Float.MAX_VALUE
         var i = 0
         while (i < d.size) {
-            val x = d[i]; val y = d[i + 1]; val z = d[i + 2]
-            if (x < minX) minX = x; if (x > maxX) maxX = x
-            if (y < minY) minY = y; if (y > maxY) maxY = y
-            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
-            i += stride
-        }
-        val cx = (minX + maxX) * 0.5f
-        val cz = (minZ + maxZ) * 0.5f
-        val curLen = max(maxX - minX, maxZ - minZ).coerceAtLeast(0.01f)
-        val scale = if (targetLength != null && targetLength > 0.1f) targetLength / curLen else 1f
-        val rad = Math.toRadians(yawDeg.toDouble())
-        val cy = cos(rad).toFloat()
-        val sy = sin(rad).toFloat()
-
-        i = 0
-        while (i < d.size) {
-            val x = (d[i] - cx) * scale
-            val y = (d[i + 1] - minY) * scale
-            val z = (d[i + 2] - cz) * scale
+            val x = (d[i] - ox) * scale
+            val y = (d[i + 1] - oy) * scale
+            val z = (d[i + 2] - oz) * scale
             d[i] = x * cy + z * sy
             d[i + 1] = y
             d[i + 2] = -x * sy + z * cy
@@ -426,7 +545,6 @@ object GlbLoader {
             }
             i += stride
         }
-        return mesh
     }
 
     private fun readVec3Floats(acc: JSONObject, bufferViews: JSONArray, bin: ByteBuffer): FloatArray? {
