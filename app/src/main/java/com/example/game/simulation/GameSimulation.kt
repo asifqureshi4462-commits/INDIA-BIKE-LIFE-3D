@@ -11,7 +11,6 @@ import com.example.data.VehicleStyle
 import com.example.game.world.OuterWorld
 import com.example.game.world.Town
 import com.example.game.world.WorldData
-import kotlin.math.hypot
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -107,7 +106,9 @@ data class HudSnapshot(
     val trafficPoints: List<Pair<Float, Float>> = emptyList(),
     val vehiclePoints: List<Triple<Float, Float, String>> = emptyList(),
     val headlightOn: Boolean = false,
-    val speedRatio: Float = 0f
+    val speedRatio: Float = 0f,
+    val activeTopSpeedKmh: Float = 215f,
+    val activeEnginePitch: Float = 138f
 )
 
 data class InputState(
@@ -157,7 +158,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
     var inVehicle = true
     var activeVehicleIndex = 0 // index in worldVehicles
 
-    // World drivable vehicles (index 0 is always the player's equipped main vehicle!)
+    // World drivable vehicles (index 0 is always the player's equipped main vehicle)
     val worldVehicles = mutableListOf<VehicleEntity>()
     val traffic = mutableListOf<TrafficEntity>()
     val pedestrians = mutableListOf<PedestrianEntity>()
@@ -185,8 +186,13 @@ class GameSimulation(var listener: SimEventListener? = null) {
     var lookX = 0f; var lookY = 1.6f; var lookZ = 12f
     private var crashCooldown = 0f
     private var serviceToastCooldown = 0f
+    private var outOfFuelCooldown = 0f
     private var coinCooldown = 0f
     private var distAccumulatorM = 0f
+    private var reverseHoldTimer = 0f
+    private var snapshotTimer = 0f
+    private var cachedTrafficPts: List<Pair<Float, Float>> = emptyList()
+    private var cachedVehiclePts: List<Triple<Float, Float, String>> = emptyList()
 
     // Thread-safe snapshot
     @Volatile var snapshot: HudSnapshot = HudSnapshot()
@@ -198,7 +204,6 @@ class GameSimulation(var listener: SimEventListener? = null) {
 
     fun resetWorld(playerSpec: VehicleSpec, colorHex: Int) {
         worldVehicles.clear()
-        // Player's chosen primary ride spawned right on the iconic boulevard facing India Gate!
         worldVehicles.add(
             VehicleEntity(
                 id = "player_main",
@@ -210,7 +215,6 @@ class GameSimulation(var listener: SimEventListener? = null) {
                 colorHex = colorHex
             )
         )
-        // Spawn parked drivable vehicles around City, Garage, Fuel Station, Village, Jungle!
         for ((idx, spot) in WorldData.PARKED_VEHICLES.withIndex()) {
             val spec = VehicleCatalog.byId(spot.vehicleId)
             val y = WorldData.getDriveHeight(spot.x, spot.z)
@@ -229,6 +233,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
         inVehicle = true
         playerX = 0f; playerY = worldVehicles[0].y; playerZ = 14f; playerYaw = PI.toFloat()
         nitroFuel = 100f
+        reverseHoldTimer = 0f
         collectedCoins.clear()
         activeMission = null
         checkpointIdx = 0
@@ -237,7 +242,8 @@ class GameSimulation(var listener: SimEventListener? = null) {
         spawnTownTraffic()
         spawnPedestrians()
         snapCameraBehindActive()
-        updateSnapshot()
+        snapshotTimer = 1f
+        updateSnapshot(forcePoints = true)
     }
 
     fun setEquippedVehicle(spec: VehicleSpec, colorHex: Int) {
@@ -253,7 +259,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
         }
         showcaseSpec = spec
         showcaseColorHex = colorHex
-        updateSnapshot()
+        updateSnapshot(forcePoints = true)
     }
 
     fun startMission(mission: MissionDef) {
@@ -264,7 +270,6 @@ class GameSimulation(var listener: SimEventListener? = null) {
         val next = mission.checkpoints.getOrNull(1) ?: start
         val yaw = atan2(next.x - start.x, next.z - start.z)
         teleportTo(start.x, start.z, Math.toDegrees(yaw.toDouble()).toFloat())
-        // If player is on foot, mount main vehicle for mission start
         if (!inVehicle) {
             activeVehicleIndex = 0
             inVehicle = true
@@ -294,24 +299,14 @@ class GameSimulation(var listener: SimEventListener? = null) {
     }
 
     fun respawnOnNearestRoad() {
-        val px = if (inVehicle) worldVehicles[activeVehicleIndex].x else playerX
-        val pz = if (inVehicle) worldVehicles[activeVehicleIndex].z else playerZ
-        val rx = when {
-            px < -60f -> -120f
-            abs(px - 75f) < abs(px) -> 75f
-            else -> 0f
-        }
-        val rz = when {
-            pz > 100f -> 138f
-            pz > 38f -> 75f
-            pz < -38f -> -75f
-            else -> 0f
-        }
-        teleportTo(rx, rz, 180f)
-        if (inVehicle) {
-            val v = worldVehicles[activeVehicleIndex]
-            v.health = v.health.coerceAtLeast(60f)
-            v.fuel = v.fuel.coerceAtLeast(40f)
+        val cur = worldVehicles.getOrNull(activeVehicleIndex)
+        val px = if (inVehicle && cur != null) cur.x else playerX
+        val pz = if (inVehicle && cur != null) cur.z else playerZ
+        val pt = WorldData.findNearestRoadPoint(px, pz)
+        teleportTo(pt.x, pt.z, pt.yawDeg)
+        if (inVehicle && cur != null) {
+            cur.health = cur.health.coerceAtLeast(60f)
+            cur.fuel = cur.fuel.coerceAtLeast(40f)
         }
         listener?.onToast("Respawned on nearest road")
     }
@@ -327,7 +322,6 @@ class GameSimulation(var listener: SimEventListener? = null) {
 
     fun toggleMountVehicle() {
         if (inVehicle) {
-            // Dismount to the LEFT side of the vehicle
             val v = worldVehicles[activeVehicleIndex]
             val rx = -cos(v.yaw)
             val rz = sin(v.yaw)
@@ -377,10 +371,9 @@ class GameSimulation(var listener: SimEventListener? = null) {
             Pair(VehicleStyle.SUV, 0xF2F5FA),
             Pair(VehicleStyle.BUS, 0x0E76D8),
             Pair(VehicleStyle.TRUCK, 0xFF7A00),
-            Pair(VehicleStyle.SEDAN_CAR, 0xE52421),
+            Pair(VehicleStyle.SEDAN_CAR, 0xD92B28),
         )
-        val maxPool = CITY_POOL
-        for (i in 0 until maxPool) {
+        for (i in 0 until CITY_POOL) {
             val loopIdx = i % WorldData.CITY_LOOPS
             val loop = WorldData.TRAFFIC_LOOPS[loopIdx]
             val wpIdx = i % loop.size
@@ -413,8 +406,10 @@ class GameSimulation(var listener: SimEventListener? = null) {
     fun trafficActive(i: Int) = i < settings.trafficDensity || i >= CITY_POOL
 
     private fun spawnTownTraffic() {
-        val styles = listOf(VehicleStyle.BUS, VehicleStyle.AUTO_RICKSHAW, VehicleStyle.STREET_BIKE, VehicleStyle.SCOOTER,
-            VehicleStyle.SEDAN_CAR, VehicleStyle.TRUCK, VehicleStyle.BUS, VehicleStyle.SUV)
+        val styles = listOf(
+            VehicleStyle.BUS, VehicleStyle.AUTO_RICKSHAW, VehicleStyle.STREET_BIKE, VehicleStyle.SCOOTER,
+            VehicleStyle.SEDAN_CAR, VehicleStyle.TRUCK, VehicleStyle.BUS, VehicleStyle.SUV
+        )
         val colors = intArrayOf(0xD62828, 0xF5C400, 0x0E76D8, 0x19A8A8, 0xDCE3ED, 0xFF7A00, 0x1D6FB8, 0xF2F5FA)
         for ((i, style) in styles.withIndex()) {
             val loopIdx = WorldData.CITY_LOOPS + i % 2
@@ -429,9 +424,14 @@ class GameSimulation(var listener: SimEventListener? = null) {
                 VehicleStyle.STREET_BIKE, VehicleStyle.SCOOTER -> 2.0f to 0.8f
                 else -> 4.3f to 1.8f
             }
-            traffic.add(TrafficEntity(style = style, loopIndex = loopIdx, wpIndex = (wp + 1) % loop.size,
-                x = x, y = 0f, z = z, yaw = atan2(b.x - a.x, b.z - a.z), speed = 0f, cruiseSpeed = 7f,
-                colorHex = colors[i], length = len, width = wid))
+            traffic.add(
+                TrafficEntity(
+                    style = style, loopIndex = loopIdx, wpIndex = (wp + 1) % loop.size,
+                    x = x, y = 0f, z = z, yaw = atan2(b.x - a.x, b.z - a.z),
+                    speed = 0f, cruiseSpeed = 7.2f,
+                    colorHex = colors[i], length = len, width = wid
+                )
+            )
         }
     }
 
@@ -441,6 +441,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
         trafficSignalPhase = (trafficSignalPhase + dt) % 18f
         if (crashCooldown > 0f) crashCooldown -= dt
         if (serviceToastCooldown > 0f) serviceToastCooldown -= dt
+        if (outOfFuelCooldown > 0f) outOfFuelCooldown -= dt
         if (coinCooldown > 0f) coinCooldown -= dt
 
         // Day/night progression
@@ -451,19 +452,22 @@ class GameSimulation(var listener: SimEventListener? = null) {
             DayNightMode.AUTO -> (dayProgress + dt * 0.0055f) % 1f
         }
 
+        snapshotTimer += dt
+        val shouldRefreshPoints = snapshotTimer >= 0.05f
+        if (shouldRefreshPoints) snapshotTimer = 0f
+
         if (mode == SimMode.PAUSED) {
-            updateSnapshot()
+            updateSnapshot(forcePoints = shouldRefreshPoints)
             return
         }
 
-        // Traffic & pedestrians keep flowing in menu & gameplay for alive world!
         updateTraffic(dt)
         updatePedestrians(dt)
 
         if (mode == SimMode.GARAGE_SHOWCASE) {
             showcaseYaw += dt * 0.55f + garageDragVel * dt
             garageDragVel *= 0.90f
-            updateSnapshot()
+            updateSnapshot(forcePoints = shouldRefreshPoints)
             return
         }
 
@@ -479,7 +483,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
                 lookY = v.y + 1.15f
                 lookZ = v.z - 1.2f
             }
-            updateSnapshot()
+            updateSnapshot(forcePoints = shouldRefreshPoints)
             return
         }
 
@@ -490,17 +494,16 @@ class GameSimulation(var listener: SimEventListener? = null) {
             updatePlayerOnFoot(dt)
         }
 
-        updateMissionsAndCoins(dt)
+        updateMissionsAndCoins()
         updateServiceZones(dt)
         updateCamera(dt)
-        updateSnapshot()
+        updateSnapshot(forcePoints = shouldRefreshPoints)
     }
 
     private fun updateActiveVehicle(v: VehicleEntity, dt: Float) {
         val spec = v.spec
         val isBike = spec.category == VehicleCategory.BIKE
 
-        // Compute steering (-1 left .. +1 right)
         val btnSteer = (if (input.steerRight) 1f else 0f) - (if (input.steerLeft) 1f else 0f)
         val steerInput = (btnSteer + (input.tiltSteer + input.analogSteer) * settings.steeringSensitivity).coerceIn(-1f, 1f)
 
@@ -513,20 +516,36 @@ class GameSimulation(var listener: SimEventListener? = null) {
 
         v.braking = input.brake || input.handbrake
 
-        // Throttle / brake / reverse physics
-        if (v.fuel > 0.1f && input.throttle) {
-            val boost = if (input.nitro && nitroFuel > 2f) 1.55f else 1.0f
-            val speedFactor = (1f - (v.speed / maxSpeedMs).coerceIn(0f, 0.92f) * 0.45f)
-            v.speed += spec.acceleration * boost * speedFactor * dt
-            v.fuel = (v.fuel - dt * 0.35f).coerceAtLeast(0f)
-        } else if (input.brake) {
-            if (v.speed > 0.8f) {
-                v.speed -= spec.braking * dt
+        // Throttle / brake / delayed reverse physics
+        if (input.throttle) {
+            reverseHoldTimer = 0f
+            if (v.fuel > 0.1f) {
+                val boost = if (input.nitro && nitroFuel > 2f) 1.55f else 1.0f
+                val speedFactor = (1f - (v.speed / maxSpeedMs).coerceIn(0f, 0.92f) * 0.45f)
+                v.speed += spec.acceleration * boost * speedFactor * dt
+                v.fuel = (v.fuel - dt * 0.35f).coerceAtLeast(0f)
             } else {
-                v.speed -= spec.acceleration * 0.52f * dt // Reverse
+                // Coast gently to stop + alert player once per 4s
+                if (v.speed > 0f) v.speed = (v.speed - 5.2f * dt).coerceAtLeast(0f)
+                if (outOfFuelCooldown <= 0f) {
+                    listener?.onToast("Out of fuel! Stop at a Fuel Station or Respawn")
+                    outOfFuelCooldown = 4.0f
+                }
+            }
+        } else if (input.brake) {
+            if (v.speed > 0.6f) {
+                reverseHoldTimer = 0f
+                v.speed = (v.speed - spec.braking * dt).coerceAtLeast(0f)
+            } else if (v.fuel > 0.1f) {
+                reverseHoldTimer += dt
+                if (reverseHoldTimer >= 0.28f) {
+                    v.speed -= spec.acceleration * 0.50f * dt // Reverse after short stop pause
+                } else {
+                    v.speed = 0f
+                }
             }
         } else {
-            // Natural engine drag
+            reverseHoldTimer = 0f
             val drag = if (input.handbrake) 16f else 4.8f
             if (v.speed > 0f) v.speed = (v.speed - drag * dt).coerceAtLeast(0f)
             else v.speed = (v.speed + drag * dt).coerceAtMost(0f)
@@ -543,24 +562,18 @@ class GameSimulation(var listener: SimEventListener? = null) {
         val turnAuthority = (speedAbs / 5f).coerceIn(0f, 1f) * (1f - (speedAbs / 80f).coerceIn(0f, 0.38f))
         val reverseFlip = if (v.speed < -0.2f) -1f else 1f
         val driftBoost = if (input.handbrake && !isBike && speedAbs > 6f) 1.45f else 1.0f
-        val yawDelta = -steerInput * spec.handling * turnAuthority * driftBoost * reverseFlip * dt
-        v.yaw += yawDelta
+        v.yaw += -steerInput * spec.handling * turnAuthority * driftBoost * reverseFlip * dt
 
         val prevSteer = v.steerAngle
         v.steerAngle = prevSteer + (steerInput * 28f - prevSteer) * (dt * 12f).coerceAtMost(1f)
 
-        // Integrate position
         val fx = sin(v.yaw)
         val fz = cos(v.yaw)
-        val dx = fx * v.speed * dt
-        val dz = fz * v.speed * dt
-        val nextX = (v.x + dx).coerceIn(-OuterWorld.HALF + 8f, OuterWorld.HALF - 8f)
-        val nextZ = (v.z + dz).coerceIn(-OuterWorld.HALF + 8f, OuterWorld.HALF - 8f)
+        val nextX = (v.x + fx * v.speed * dt).coerceIn(-OuterWorld.HALF + 8f, OuterWorld.HALF - 8f)
+        val nextZ = (v.z + fz * v.speed * dt).coerceIn(-OuterWorld.HALF + 8f, OuterWorld.HALF - 8f)
 
-        // Check building & pillar colliders
         val radius = spec.width * 0.55f + 0.35f
-        val hitBuilding = checkStaticCollision(nextX, nextZ, radius)
-        if (hitBuilding) {
+        if (checkStaticCollision(nextX, nextZ, radius)) {
             if (speedAbs > 4f && crashCooldown <= 0f) {
                 v.health = (v.health - speedAbs * 0.45f).coerceAtLeast(10f)
                 listener?.onCrash((speedAbs / 28f).coerceIn(0.3f, 1f))
@@ -579,7 +592,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
             v.x += pushDir * 1.4f
         }
 
-        // Vertical height & jump off ramps!
+        // Vertical height & jump off ramps
         val groundH = WorldData.getDriveHeight(v.x, v.z)
         if (v.y > groundH + 0.12f || v.vy > 0.2f) {
             v.vy -= 19.5f * dt
@@ -601,7 +614,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
             }
         }
 
-        // Bike lean & car body pitch/roll suspension feel
+        // Bike lean & car body pitch/roll suspension feel (dual-point slope sampling!)
         val targetRoll = if (isBike) {
             steerInput * spec.leanMaxDeg * (speedAbs / 18f).coerceIn(0f, 1f)
         } else {
@@ -610,25 +623,50 @@ class GameSimulation(var listener: SimEventListener? = null) {
         v.roll += (targetRoll - v.roll) * (dt * 9f).coerceAtMost(1f)
 
         val aheadH = WorldData.getDriveHeight(v.x + fx * 1.6f, v.z + fz * 1.6f)
-        val slopePitch = -Math.toDegrees(atan2((aheadH - v.y).toDouble(), 1.6)).toFloat().coerceIn(-25f, 25f)
-        val accelPitch = (if (input.throttle) -3.2f else if (v.braking && v.speed > 2f) 3.8f else 0f)
+        val behindH = WorldData.getDriveHeight(v.x - fx * 1.6f, v.z - fz * 1.6f)
+        val slopePitch = -Math.toDegrees(atan2((aheadH - behindH).toDouble(), 3.2)).toFloat().coerceIn(-25f, 25f)
+        val accelPitch = if (input.throttle && v.fuel > 0.1f) {
+            if (isBike && input.nitro && speedAbs > 8f) -7.5f else -3.0f
+        } else if (v.braking && v.speed > 2f) 3.8f else 0f
         v.pitch += (slopePitch + accelPitch - v.pitch) * (dt * 10f).coerceAtMost(1f)
 
-        // Wheel spin
         v.wheelSpin += (v.speed / spec.wheelRadius.coerceAtLeast(0.2f)) * dt
 
-        // Sync player position with mounted vehicle
         playerX = v.x; playerY = v.y; playerZ = v.z; playerYaw = v.yaw
 
-        // Distance counter
-        distAccumulatorM += abs(v.speed) * dt
+        distAccumulatorM += speedAbs * dt
         if (distAccumulatorM >= 50f) {
             listener?.onDistanceDriven(distAccumulatorM / 1000f)
             distAccumulatorM = 0f
         }
 
-        // Collisions with traffic vehicles
-        for (t in traffic.filterIndexed { i, _ -> trafficActive(i) }) {
+        // Collisions with other parked/drivable world vehicles (zero-alloc loop)
+        for (i in worldVehicles.indices) {
+            if (i == activeVehicleIndex) continue
+            val other = worldVehicles[i]
+            val dxO = v.x - other.x
+            val dzO = v.z - other.z
+            val minDist = (spec.width + other.spec.width) * 0.52f + 0.65f
+            val d2 = dxO * dxO + dzO * dzO
+            if (d2 < minDist * minDist && d2 > 0.001f) {
+                val d = sqrt(d2)
+                val nx = dxO / d; val nz = dzO / d
+                val overlap = minDist - d
+                v.x += nx * overlap * 0.85f
+                v.z += nz * overlap * 0.85f
+                if (speedAbs > 3.5f && crashCooldown <= 0f) {
+                    v.speed *= 0.45f
+                    v.health = (v.health - 4f).coerceAtLeast(10f)
+                    listener?.onCrash((speedAbs / 26f).coerceIn(0.3f, 0.9f))
+                    crashCooldown = 0.45f
+                }
+            }
+        }
+
+        // Collisions with active traffic vehicles (zero-alloc loop — no filterIndexed!)
+        for (i in traffic.indices) {
+            if (!trafficActive(i)) continue
+            val t = traffic[i]
             val dxT = v.x - t.x
             val dzT = v.z - t.z
             val minDist = (spec.width + t.width) * 0.52f + 0.55f
@@ -654,13 +692,11 @@ class GameSimulation(var listener: SimEventListener? = null) {
         val moveSpeed = if (input.sprint) 9.8f else 5.8f
 
         if (joyMag > 0.1f) {
-            // Move relative to current camera horizontal direction
             val camFx = lookX - camX
             val camFz = lookZ - camZ
             val camLen = sqrt(camFx * camFx + camFz * camFz).coerceAtLeast(0.01f)
             val fx = camFx / camLen
             val fz = camFz / camLen
-            // Right vector = forward x up = (-fz, fx)
             val rx = -fz
             val rz = fx
 
@@ -720,7 +756,6 @@ class GameSimulation(var listener: SimEventListener? = null) {
             val fx = sin(t.yaw); val fz = cos(t.yaw)
 
             var shouldSlow = false
-            // Respect traffic signals
             for (sig in WorldData.SIGNALS) {
                 val sx = sig.x - t.x; val sz = sig.z - t.z
                 val sd = sqrt(sx * sx + sz * sz)
@@ -730,12 +765,12 @@ class GameSimulation(var listener: SimEventListener? = null) {
                         val movingAlongX = abs(fx) > abs(fz)
                         if ((movingAlongX && xSignalRed) || (!movingAlongX && zSignalRed)) {
                             shouldSlow = true
+                            break
                         }
                     }
                 }
             }
 
-            // Keep spacing from player vehicle
             if (!shouldSlow) {
                 val px = playerX - t.x; val pz = playerZ - t.z
                 val pd = sqrt(px * px + pz * pz)
@@ -744,11 +779,11 @@ class GameSimulation(var listener: SimEventListener? = null) {
                 }
             }
 
-            // Keep spacing from other traffic ahead
             if (!shouldSlow) {
                 for (j in traffic.indices) {
-                    if (i == j || !trafficActive(j) || cos(traffic[j].yaw - t.yaw) < -0.5f) continue  // ignore oncoming lane
+                    if (i == j || !trafficActive(j)) continue
                     val o = traffic[j]
+                    if (cos(o.yaw - t.yaw) < -0.5f) continue // ignore oncoming lane
                     val ox = o.x - t.x; val oz = o.z - t.z
                     val od = sqrt(ox * ox + oz * oz)
                     if (od < (t.length + o.length) * 0.5f + 5.5f && od > 0.5f) {
@@ -760,7 +795,6 @@ class GameSimulation(var listener: SimEventListener? = null) {
                 }
             }
 
-            // Ease off before corners and junction turns
             val targetSpd = if (shouldSlow) 0f else if (dist < 10f) minOf(t.cruiseSpeed, 4.5f) else t.cruiseSpeed
             t.speed += (targetSpd - t.speed) * (dt * 3.8f).coerceAtMost(1f)
             t.x += fx * t.speed * dt
@@ -773,36 +807,30 @@ class GameSimulation(var listener: SimEventListener? = null) {
     private fun spawnPedestrians() {
         pedestrians.clear()
         val colors = listOf(
-            0xE57A25, 0x19A8A8, 0xE52421, 0xF5B700,
-            0x0E76D8, 0x138808, 0xEEF2F6, 0xA855F7
+            0xD87628, 0x1E9A9A, 0xCC3532, 0xE5AD12,
+            0x1E6BB2, 0x227D28, 0xE4E8EE, 0x8E4EC6
         )
         data class PedSpec(val fixed: Float, val minC: Float, val maxC: Float, val startC: Float, val alongZ: Boolean, val dir: Float, val speed: Float)
         val specs = listOf(
-            // Central boulevard West sidewalk (clear of India Gate pillars)
             PedSpec(-7.8f, 14f, 62f, 22f, true, 1f, 1.55f),
             PedSpec(-7.8f, 14f, 62f, 48f, true, -1f, 1.35f),
             PedSpec(-7.8f, -62f, -30f, -44f, true, 1f, 1.45f),
-            // Central boulevard East sidewalk
             PedSpec(7.8f, 18f, 62f, 30f, true, 1f, 1.50f),
             PedSpec(7.8f, 18f, 62f, 54f, true, -1f, 1.40f),
             PedSpec(7.8f, -62f, -30f, -38f, true, -1f, 1.60f),
-            // East city avenue West sidewalk (x = 67.2)
             PedSpec(67.2f, -62f, -12f, -40f, true, 1f, 1.55f),
             PedSpec(67.2f, 12f, 62f, 24f, true, 1f, 1.45f),
             PedSpec(67.2f, 12f, 62f, 52f, true, -1f, 1.35f),
-            // East city avenue East sidewalk (x = 82.8)
             PedSpec(82.8f, -62f, -10f, -28f, true, -1f, 1.50f),
             PedSpec(82.8f, 12f, 62f, 36f, true, 1f, 1.42f),
-            // Cross road sidewalks (z = ±7.8)
             PedSpec(7.8f, 14f, 60f, 26f, false, 1f, 1.48f),
             PedSpec(7.8f, 14f, 60f, 50f, false, -1f, 1.38f),
             PedSpec(-7.8f, 14f, 60f, 34f, false, -1f, 1.52f),
-            // Indian Village lanes
             PedSpec(-114f, 12f, 58f, 24f, true, 1f, 1.25f),
             PedSpec(-9.2f, -138f, -92f, -118f, false, 1f, 1.30f)
         ) + List(20) { i ->
             when {
-                i < 6 -> PedSpec(if (i % 2 == 0) 27f else 33f, 634f, 666f, 636f + i * 5f, false, if (i % 3 == 0) 1f else -1f, 1.1f) // bus platform
+                i < 6 -> PedSpec(if (i % 2 == 0) 27f else 33f, 634f, 666f, 636f + i * 5f, false, if (i % 3 == 0) 1f else -1f, 1.1f)
                 i < 14 -> PedSpec(if (i % 2 == 0) -8.6f else 8.6f, 490f, 550f, 492f + (i - 6) * 7f, false, 1f, 1.4f)
                 else -> PedSpec(if (i % 2 == 0) -63.8f else -76.2f, 570f, 710f, 580f + (i - 14) * 22f, false, -1f, 1.3f)
             }
@@ -835,27 +863,30 @@ class GameSimulation(var listener: SimEventListener? = null) {
 
     private fun updatePedestrians(dt: Float) {
         for (p in pedestrians) {
-            // Town pedestrians wait while a vehicle is close
-            if (Town.contains(p.x, p.z) && traffic.indices.any { trafficActive(it) && hypot(traffic[it].x - p.x, traffic[it].z - p.z) < 3.5f }) continue
+            // Zero-alloc traffic proximity check inside Highway Town
+            if (Town.contains(p.x, p.z)) {
+                var blocked = false
+                for (i in traffic.indices) {
+                    if (!trafficActive(i)) continue
+                    val t = traffic[i]
+                    val dx = t.x - p.x; val dz = t.z - p.z
+                    if (dx * dx + dz * dz < 12.25f) {
+                        blocked = true
+                        break
+                    }
+                }
+                if (blocked) continue
+            }
+
             if (p.walkAlongZ) {
                 p.z += p.dir * p.speed * dt
-                if (p.z >= p.maxCoord) {
-                    p.z = p.maxCoord
-                    p.dir = -1f
-                } else if (p.z <= p.minCoord) {
-                    p.z = p.minCoord
-                    p.dir = 1f
-                }
+                if (p.z >= p.maxCoord) { p.z = p.maxCoord; p.dir = -1f }
+                else if (p.z <= p.minCoord) { p.z = p.minCoord; p.dir = 1f }
                 p.yaw = if (p.dir > 0f) 0f else PI.toFloat()
             } else {
                 p.x += p.dir * p.speed * dt
-                if (p.x >= p.maxCoord) {
-                    p.x = p.maxCoord
-                    p.dir = -1f
-                } else if (p.x <= p.minCoord) {
-                    p.x = p.minCoord
-                    p.dir = 1f
-                }
+                if (p.x >= p.maxCoord) { p.x = p.maxCoord; p.dir = -1f }
+                else if (p.x <= p.minCoord) { p.x = p.minCoord; p.dir = 1f }
                 p.yaw = if (p.dir > 0f) (PI * 0.5).toFloat() else (-PI * 0.5).toFloat()
             }
             p.y = WorldData.getTerrainHeight(p.x, p.z) + 0.14f
@@ -863,17 +894,17 @@ class GameSimulation(var listener: SimEventListener? = null) {
         }
     }
 
-    private fun updateMissionsAndCoins(dt: Float) {
-        val px = if (inVehicle) worldVehicles[activeVehicleIndex].x else playerX
-        val pz = if (inVehicle) worldVehicles[activeVehicleIndex].z else playerZ
+    private fun updateMissionsAndCoins() {
+        val cur = worldVehicles.getOrNull(activeVehicleIndex)
+        val px = if (inVehicle && cur != null) cur.x else playerX
+        val pz = if (inVehicle && cur != null) cur.z else playerZ
 
-        // Free-roam collectible coins
         if (coinCooldown <= 0f) {
             for (i in WorldData.COINS.indices) {
                 if (i in collectedCoins) continue
                 val c = WorldData.COINS[i]
                 val dx = px - c.x; val dz = pz - c.z
-                if (dx * dx + dz * dz < 11.5f) {
+                if (dx * dx + dz * dz < 12f) {
                     collectedCoins.add(i)
                     coinCooldown = 0.2f
                     listener?.onCoinCollected(100)
@@ -882,9 +913,8 @@ class GameSimulation(var listener: SimEventListener? = null) {
             }
         }
 
-        // Active mission checkpoint logic
         val m = activeMission ?: return
-        missionTimeLeft -= dt
+        missionTimeLeft -= 0.016f.coerceAtLeast(0.001f)
         if (missionTimeLeft <= 0f) {
             activeMission = null
             listener?.onMissionFailed(m)
@@ -893,7 +923,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
 
         val cp = m.checkpoints[checkpointIdx]
         val dx = px - cp.x; val dz = pz - cp.z
-        if (dx * dx + dz * dz < 34f) {
+        if (dx * dx + dz * dz < 36f) {
             checkpointIdx++
             if (checkpointIdx >= m.checkpoints.size) {
                 activeMission = null
@@ -906,7 +936,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
 
     private fun updateServiceZones(dt: Float) {
         if (!inVehicle) return
-        val v = worldVehicles[activeVehicleIndex]
+        val v = worldVehicles.getOrNull(activeVehicleIndex) ?: return
         if (abs(v.speed) > 4.5f) return
 
         for (zone in WorldData.SERVICE_ZONES) {
@@ -930,8 +960,8 @@ class GameSimulation(var listener: SimEventListener? = null) {
     }
 
     private fun updateCamera(dt: Float) {
-        val (targetX, targetY, targetZ, lx, ly, lz) = if (inVehicle) {
-            val v = worldVehicles[activeVehicleIndex]
+        val v = worldVehicles.getOrNull(activeVehicleIndex)
+        val (targetX, targetY, targetZ, lx, ly, lz) = if (inVehicle && v != null) {
             val fx = sin(v.yaw); val fz = cos(v.yaw)
             val isLarge = v.spec.style == VehicleStyle.BUS || v.spec.style == VehicleStyle.TRUCK
             val dist = when (cameraMode) {
@@ -1007,22 +1037,24 @@ class GameSimulation(var listener: SimEventListener? = null) {
 
     fun isNightTime(): Boolean = dayProgress < 0.22f || dayProgress > 0.78f
 
-    private fun updateSnapshot() {
+    private fun updateSnapshot(forcePoints: Boolean = false) {
         val v = worldVehicles.getOrNull(activeVehicleIndex)
         val px = if (inVehicle && v != null) v.x else playerX
         val pz = if (inVehicle && v != null) v.z else playerZ
         val pyaw = if (inVehicle && v != null) v.yaw else playerYaw
         val speedKmh = if (inVehicle && v != null) (abs(v.speed) * 3.6f).toInt() else 0
         val topKmh = v?.spec?.topSpeedKmh ?: 120f
-        val gear = when {
-            speedKmh < 2 -> 1
-            speedKmh < 32 -> 1
-            speedKmh < 68 -> 2
-            speedKmh < 105 -> 3
-            speedKmh < 150 -> 4
-            speedKmh < 200 -> 5
-            else -> 6
+
+        val (gear, rpmRatio) = when {
+            speedKmh < 2 -> 1 to 0.16f
+            speedKmh < 32 -> 1 to (0.28f + (speedKmh / 32f) * 0.72f)
+            speedKmh < 68 -> 2 to (0.35f + ((speedKmh - 32f) / 36f) * 0.65f)
+            speedKmh < 105 -> 3 to (0.38f + ((speedKmh - 68f) / 37f) * 0.62f)
+            speedKmh < 150 -> 4 to (0.42f + ((speedKmh - 105f) / 45f) * 0.58f)
+            speedKmh < 200 -> 5 to (0.45f + ((speedKmh - 150f) / 50f) * 0.55f)
+            else -> 6 to (0.52f + ((speedKmh - 200f) / (topKmh - 200f).coerceAtLeast(25f)) * 0.48f)
         }
+
         val m = activeMission
         val cp = if (m != null && checkpointIdx < m.checkpoints.size) m.checkpoints[checkpointIdx] else null
         val distTarget = if (cp != null) {
@@ -1034,12 +1066,16 @@ class GameSimulation(var listener: SimEventListener? = null) {
             if (idx >= 0) worldVehicles[idx].spec.name else null
         } else null
 
-        val activeTraffic = settings.trafficDensity.coerceIn(0, traffic.size)
-        val tPts = ArrayList<Pair<Float, Float>>(activeTraffic)
-        for (i in 0 until activeTraffic) {
-            tPts.add(traffic[i].x to traffic[i].z)
+        if (forcePoints) {
+            val tPts = ArrayList<Pair<Float, Float>>(traffic.size)
+            for (i in traffic.indices) {
+                if (trafficActive(i)) {
+                    tPts.add(traffic[i].x to traffic[i].z)
+                }
+            }
+            cachedTrafficPts = tPts
+            cachedVehiclePts = worldVehicles.map { Triple(it.x, it.z, it.spec.name) }
         }
-        val vPts = worldVehicles.map { Triple(it.x, it.z, it.spec.name) }
 
         snapshot = HudSnapshot(
             inVehicle = inVehicle,
@@ -1047,7 +1083,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
             vehicleStyle = v?.spec?.style ?: VehicleStyle.SPORTS_BIKE,
             speedKmh = speedKmh,
             gear = gear,
-            rpmRatio = ((speedKmh % 48) / 48f).coerceIn(0.15f, 1f),
+            rpmRatio = rpmRatio.coerceIn(0.15f, 1f),
             fuel = v?.fuel ?: 100f,
             health = v?.health ?: 100f,
             nitro = nitroFuel,
@@ -1067,11 +1103,13 @@ class GameSimulation(var listener: SimEventListener? = null) {
             cameraMode = cameraMode,
             dayProgress = dayProgress,
             isNight = isNightTime(),
-            activeTrafficCount = activeTraffic,
-            trafficPoints = tPts,
-            vehiclePoints = vPts,
+            activeTrafficCount = cachedTrafficPts.size,
+            trafficPoints = cachedTrafficPts,
+            vehiclePoints = cachedVehiclePts,
             headlightOn = headlightsToggle || isNightTime(),
-            speedRatio = (speedKmh / topKmh).coerceIn(0f, 1f)
+            speedRatio = (speedKmh / topKmh).coerceIn(0f, 1f),
+            activeTopSpeedKmh = topKmh,
+            activeEnginePitch = v?.spec?.engineBasePitch ?: 110f
         )
     }
 
