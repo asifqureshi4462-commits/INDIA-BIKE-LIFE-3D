@@ -303,6 +303,38 @@ class WorldMeshes(
 
         private fun addDetailedTower(mb: MeshBuilder, cx: Float, cz: Float, w: Float, d: Float, h: Float, tintHex: Int) {
             mb.addBox(cx, h * 0.5f, cz, w, h, d, tintHex, 0f, 0.62f, 0.02f)
+            val rnd = kotlin.random.Random((cx * 31f + cz).toInt())
+            // Floor slabs and randomly lit windows on all four sides
+            var y = 5.2f
+            while (y < h - 1f) {
+                mb.addBox(cx, y - 1.5f, cz, w + 0.35f, 0.22f, d + 0.35f, 0xC9C2B4, 0f, 0.15f, 0f)
+                for (s in intArrayOf(-1, 1)) {
+                    var x = -w / 2 + 1.6f
+                    while (x < w / 2 - 1f) {
+                        if (rnd.nextInt(10) < 3) mb.addBox(cx + x, y, cz + s * (d / 2 + 0.05f), 1.5f, 1.5f, 0.08f,
+                            if (rnd.nextBoolean()) 0xFFD68A else 0xCFE8FF, 0f, 0.3f, 0.55f)
+                        x += 2.6f
+                    }
+                    var z = -d / 2 + 1.6f
+                    while (z < d / 2 - 1f) {
+                        if (rnd.nextInt(10) < 3) mb.addBox(cx + s * (w / 2 + 0.05f), y, cz + z, 0.08f, 1.5f, 1.5f,
+                            if (rnd.nextBoolean()) 0xFFD68A else 0xCFE8FF, 0f, 0.3f, 0.55f)
+                        z += 2.6f
+                    }
+                }
+                y += 3.4f
+            }
+            // Corner pillars
+            for (sx in intArrayOf(-1, 1)) for (sz in intArrayOf(-1, 1))
+                mb.addBox(cx + sx * w / 2, h / 2, cz + sz * d / 2, 0.6f, h, 0.6f, 0xB8AF9F, 0f, 0.15f, 0f)
+            // Ground floor shops: awnings and glowing signboards
+            val colors = intArrayOf(0xE53935, 0x2E7D32, 0x1565C0, 0xF9A825)
+            for ((i, s) in intArrayOf(-1, 1).withIndex()) {
+                mb.addBox(cx, 2.9f, cz + s * (d / 2 + 0.6f), w * 0.9f, 0.18f, 1.2f, colors[i], 0f, 0.2f, 0f)
+                mb.addBox(cx, 3.5f, cz + s * (d / 2 + 0.15f), w * 0.8f, 0.9f, 0.15f, colors[i + 2], 0f, 0.2f, 0.45f)
+                mb.addBox(cx + s * (w / 2 + 0.6f), 2.9f, cz, 1.2f, 0.18f, d * 0.9f, colors[i + 2], 0f, 0.2f, 0f)
+                mb.addBox(cx + s * (w / 2 + 0.15f), 3.5f, cz, 0.15f, 0.9f, d * 0.8f, colors[i], 0f, 0.2f, 0.45f)
+            }
             mb.addBox(cx, h + 0.9f, cz, w * 0.82f, 1.8f, d * 0.82f, 0x263140, 0f, 0.55f, 0.03f)
             mb.addBox(cx, h + 2.8f, cz, w * 0.46f, 2.2f, d * 0.46f, 0x334155, 0f, 0.45f, 0.02f)
             mb.addCylinderY(cx, h + 3.8f, h + 8.5f, cz, 0.16f, 0.06f, 6, 0x94A3B8, 0f, 0.65f, 0.04f)
