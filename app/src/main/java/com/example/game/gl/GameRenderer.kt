@@ -1,5 +1,6 @@
 package com.example.game.gl
 
+import android.content.res.AssetManager
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -23,6 +24,7 @@ import kotlin.math.sin
 
 class GameRenderer(
     private val sim: GameSimulation,
+    private val assets: AssetManager? = null,
     private val onWorldReady: () -> Unit = {},
     private val onLoadProgress: (Float, String) -> Unit = { _, _ -> }
 ) : GLSurfaceView.Renderer {
@@ -33,12 +35,19 @@ class GameRenderer(
     private var textures: TextureLibrary? = null
     private var worldMeshes: WorldMeshes? = null
     private var entityMeshes: EntityMeshes? = null
+
+    // Real GLB 3D models loaded from app/src/main/assets/models/
+    private var glbVehicles: Map<VehicleStyle, GpuMesh> = emptyMap()
+    private var glbPlayer: GpuMesh? = null
     private var builtLowQuality = false
 
     // Async off-GL-thread staging so Frame 1 completes in <5ms
     @Volatile private var pendingBitmaps: TextureBitmaps? = null
     @Volatile private var pendingWorldCpu: CpuWorldMeshes? = null
     @Volatile private var pendingEntityCpu: CpuEntityMeshes? = null
+    @Volatile private var pendingGlbVehiclesCpu: Map<VehicleStyle, CpuMeshData>? = null
+    @Volatile private var pendingGlbPlayerCpu: CpuMeshData? = null
+    @Volatile private var glbUploaded = false
     @Volatile private var loaderThread: Thread? = null
     @Volatile private var released = false
     private var framesDrawn = 0
@@ -74,6 +83,7 @@ class GameRenderer(
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         deleteGlResources()
         shadersReady = false
+        glbUploaded = false
         framesDrawn = 0
         readyFired = false
         released = false
@@ -93,7 +103,7 @@ class GameRenderer(
         if (loaderThread?.isAlive == true) return
         val thread = Thread({
             if (released || Thread.currentThread().isInterrupted) return@Thread
-            onLoadProgress(0.18f, "Generating road & building textures...")
+            onLoadProgress(0.16f, "Generating road & building textures...")
             val bitmaps = TextureLibrary.generateBitmaps()
             if (released || Thread.currentThread().isInterrupted) {
                 bitmaps.recycleAll()
@@ -101,22 +111,80 @@ class GameRenderer(
             }
             pendingBitmaps = bitmaps
 
-            onLoadProgress(0.46f, "Sculpting City, Village & Jungle...")
+            onLoadProgress(0.42f, "Sculpting City, Village & Jungle...")
             val worldCpu = WorldMeshes.buildCpu(lowQuality)
             if (released || Thread.currentThread().isInterrupted) return@Thread
             pendingWorldCpu = worldCpu
 
-            onLoadProgress(0.76f, "Assembling bikes, cars & riders...")
+            onLoadProgress(0.68f, "Assembling bikes, cars & riders...")
             val entityCpu = EntityMeshes.buildCpu()
             if (released || Thread.currentThread().isInterrupted) return@Thread
             pendingEntityCpu = entityCpu
-            onLoadProgress(0.90f, "Uploading 3D world to GPU...")
+
+            // Optional real GLB 3D assets from app/src/main/assets/models/
+            val glbMap = HashMap<VehicleStyle, CpuMeshData>()
+            var playerGlb: CpuMeshData? = null
+            if (assets != null) {
+                onLoadProgress(0.84f, "Loading 3D GLB models...")
+                fun tryLoadVehicle(style: VehicleStyle, targetLen: Float, vararg paths: String) {
+                    val yawFix = GLB_YAW_FIX[style] ?: 0f
+                    for (p in paths) {
+                        if (released || Thread.currentThread().isInterrupted) return
+                        val mesh = GlbLoader.loadFromAssets(assets, p, targetLen, yawFix, preferLod1 = true)
+                        if (mesh != null) {
+                            glbMap[style] = mesh
+                            break
+                        }
+                    }
+                }
+                tryLoadVehicle(VehicleStyle.SPORTS_BIKE, 2.24f, "models/patrol_bike.glb", "models/sport_bike.glb")
+                tryLoadVehicle(VehicleStyle.STREET_BIKE, 2.10f, "models/street_bike.glb")
+                tryLoadVehicle(VehicleStyle.CRUISER_BIKE, 2.30f, "models/cruiser_bike.glb")
+                tryLoadVehicle(VehicleStyle.DIRT_BIKE, 2.15f, "models/dirt_bike.glb")
+                tryLoadVehicle(VehicleStyle.SCOOTER, 1.85f, "models/scooter.glb")
+                tryLoadVehicle(VehicleStyle.SUPERBIKE, 2.22f, "models/superbike.glb")
+                tryLoadVehicle(VehicleStyle.SEDAN_CAR, 4.35f, "models/sedan.glb")
+                tryLoadVehicle(VehicleStyle.SUV, 4.70f, "models/suv.glb")
+                tryLoadVehicle(VehicleStyle.JEEP, 3.90f, "models/jeep.glb")
+                tryLoadVehicle(VehicleStyle.BUS, 8.40f, "models/bus.glb")
+                tryLoadVehicle(VehicleStyle.TRUCK, 7.60f, "models/truck.glb")
+                tryLoadVehicle(VehicleStyle.AUTO_RICKSHAW, 2.65f, "models/auto.glb")
+
+                playerGlb = GlbLoader.loadFromAssets(assets, "models/character.glb", targetLengthMeters = null, yawOffsetDeg = PLAYER_GLB_YAW_FIX, preferLod1 = true)
+                    ?.let { scaleHeightIfNeeded(it, 1.78f) }
+            }
+            if (released || Thread.currentThread().isInterrupted) return@Thread
+            pendingGlbVehiclesCpu = glbMap
+            pendingGlbPlayerCpu = playerGlb
+            onLoadProgress(0.92f, "Uploading 3D world to GPU...")
         }, "IBL3D-AssetLoader").apply {
             isDaemon = true
             priority = Thread.NORM_PRIORITY - 1
         }
         loaderThread = thread
         thread.start()
+    }
+
+    /** Scales a character GLB proportionally so its total height is ~1.78 m standing on Y=0. */
+    private fun scaleHeightIfNeeded(mesh: CpuMeshData, targetHeight: Float): CpuMeshData {
+        val d = mesh.data
+        val stride = GpuMesh.FLOATS_PER_VERTEX
+        var maxY = 0.01f
+        var i = 1
+        while (i < d.size) {
+            if (d[i] > maxY) maxY = d[i]
+            i += stride
+        }
+        val s = targetHeight / maxY
+        if (abs(s - 1f) < 0.05f) return mesh
+        i = 0
+        while (i < d.size) {
+            d[i] *= s
+            d[i + 1] *= s
+            d[i + 2] *= s
+            i += stride
+        }
+        return mesh
     }
 
     private fun compileShaders() {
@@ -146,6 +214,9 @@ class GameRenderer(
         chunks?.releaseOnGlThread()
         chunks = null
         entityMeshes?.delete(); entityMeshes = null
+        glbVehicles.values.forEach { it.delete() }
+        glbVehicles = emptyMap()
+        glbPlayer?.delete(); glbPlayer = null
     }
 
     /** Safe to call from UI thread when Activity/Composable disposes */
@@ -158,6 +229,8 @@ class GameRenderer(
         pendingBitmaps = null
         pendingWorldCpu = null
         pendingEntityCpu = null
+        pendingGlbVehiclesCpu = null
+        pendingGlbPlayerCpu = null
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -207,6 +280,20 @@ class GameRenderer(
             if (cpuE != null) {
                 pendingEntityCpu = null
                 entityMeshes = cpuE.upload()
+            }
+            return
+        }
+        if (!glbUploaded) {
+            val cpuGlb = pendingGlbVehiclesCpu
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+            if (cpuGlb != null) {
+                pendingGlbVehiclesCpu = null
+                glbVehicles = cpuGlb.mapValues { it.value.upload() }
+                pendingGlbPlayerCpu?.let { p ->
+                    pendingGlbPlayerCpu = null
+                    glbPlayer = p.upload()
+                }
+                glbUploaded = true
                 if (!readyFired) {
                     readyFired = true
                     onLoadProgress(1f, "Ready to ride!")
@@ -246,7 +333,6 @@ class GameRenderer(
         val nightFactor = ((-sunY + 0.12f) / 0.45f).coerceIn(0f, 1f)
         val sunsetFactor = (1f - abs(sunY) / 0.28f).coerceIn(0f, 1f)
 
-        // Calmer, natural Indian daylight atmospheric colors
         val topR = mix(mix(0.10f, 0.26f, sunsetFactor), 0.04f, nightFactor)
         val topG = mix(mix(0.46f, 0.22f, sunsetFactor), 0.07f, nightFactor)
         val topB = mix(mix(0.84f, 0.42f, sunsetFactor), 0.17f, nightFactor)
@@ -367,7 +453,6 @@ class GameRenderer(
         streamer.loaded.values.forEach { it.trees.draw(aPos, aNormal, aColor, aMat) }
         GLES20.glEnable(GLES20.GL_CULL_FACE)
 
-        // Highway Town solid buildings rendered with stucco texture AND backface culling ON!
         bindTex(tx.villageWallTex, 0.16f)
         wm.villageMesh.draw(aPos, aNormal, aColor, aMat)
         streamer.loaded.values.forEach { it.buildings.draw(aPos, aNormal, aColor, aMat) }
@@ -394,7 +479,7 @@ class GameRenderer(
         }
         setTint(0xFFFFFF, 0f)
 
-        // 5. Sky Airplane & Helicopter with SPINNING Rotor Blades!
+        // 5. Sky Airplane & Helicopter with SPINNING Rotor Blades
         val planeA = sim.elapsedTime * 0.14f
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, cos(planeA) * 95f, 54f, sin(planeA) * 95f - 20f)
@@ -410,7 +495,6 @@ class GameRenderer(
         setModelAndMVP(heliMatrix)
         wm.helicopterMesh.draw(aPos, aNormal, aColor, aMat)
 
-        // Spinning rotor mounted cleanly on mast (0, 1.12, 0.2)
         Matrix.setIdentityM(childMatrix, 0)
         Matrix.translateM(childMatrix, 0, 0f, 1.12f, 0.2f)
         Matrix.rotateM(childMatrix, 0, (sim.elapsedTime * 960f) % 360f, 0f, 1f, 0f)
@@ -443,7 +527,7 @@ class GameRenderer(
             GLES20.glEnable(GLES20.GL_CULL_FACE)
         }
 
-        // 7. Drivable World Vehicles (with dynamic brake light glow!)
+        // 7. Drivable World Vehicles
         for ((idx, v) in sim.worldVehicles.withIndex()) {
             val isPlayerRiding = sim.inVehicle && idx == sim.activeVehicleIndex
             drawVehicle(
@@ -480,10 +564,23 @@ class GameRenderer(
             )
         }
 
-        // 10. Animated On-Foot Player Character
+        // 10. On-Foot Player Character (uses real character.glb if present!)
         if (!sim.inVehicle) {
-            val swing = sin(sim.playerWalkCycle) * (if (sim.playerMoveSpeed > 0.4f) 34f else 0f)
-            drawHuman(em.playerTorsoHead, em.playerArm, em.playerLeg, sim.playerX, sim.playerY, sim.playerZ, sim.playerYaw, swing, 0x171B22)
+            val pGlb = glbPlayer
+            if (pGlb != null) {
+                val bob = if (sim.playerMoveSpeed > 0.4f) abs(sin(sim.playerWalkCycle)) * 0.06f else 0f
+                val sway = if (sim.playerMoveSpeed > 0.4f) sin(sim.playerWalkCycle) * 3.5f else 0f
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, sim.playerX, sim.playerY + bob, sim.playerZ)
+                Matrix.rotateM(modelMatrix, 0, Math.toDegrees(sim.playerYaw.toDouble()).toFloat(), 0f, 1f, 0f)
+                if (sway != 0f) Matrix.rotateM(modelMatrix, 0, sway, 0f, 0f, 1f)
+                setModelAndMVP(modelMatrix)
+                setTint(0xFFFFFF, 0f)
+                pGlb.draw(aPos, aNormal, aColor, aMat)
+            } else {
+                val swing = sin(sim.playerWalkCycle) * (if (sim.playerMoveSpeed > 0.4f) 34f else 0f)
+                drawHuman(em.playerTorsoHead, em.playerArm, em.playerLeg, sim.playerX, sim.playerY, sim.playerZ, sim.playerYaw, swing, 0x171B22)
+            }
         }
 
         // 11. Slope-Aligned Soft Ground Contact Shadows
@@ -511,7 +608,6 @@ class GameRenderer(
             val gy = WorldData.getDriveHeight(x, z) + 0.08f
             val lift = (y - gy).coerceAtLeast(0f)
             if (lift > 6f) return
-            // Tilt shadow quad gently to match road/hill/ramp slope!
             val fx = sin(yawRad); val fz = cos(yawRad)
             val rx = cos(yawRad); val rz = -sin(yawRad)
             val hF = WorldData.getDriveHeight(x + fx * 1.1f, z + fz * 1.1f)
@@ -612,19 +708,34 @@ class GameRenderer(
         if (rollDeg != 0f) Matrix.rotateM(modelMatrix, 0, rollDeg, 0f, 0f, 1f)
         if (pitchDeg != 0f) Matrix.rotateM(modelMatrix, 0, pitchDeg, 1f, 0f, 0f)
 
-        setModelAndMVP(modelMatrix)
-        setTint(colorHex, 1f)
-        ms.body.draw(aPos, aNormal, aColor, aMat)
-        setTint(0xFFFFFF, 0f)
+        val glbMesh = glbVehicles[style]
+        if (glbMesh != null) {
+            setModelAndMVP(modelMatrix)
+            setTint(0xFFFFFF, 0f)
+            glbMesh.draw(aPos, aNormal, aColor, aMat)
+        } else {
+            setModelAndMVP(modelMatrix)
+            setTint(colorHex, 1f)
+            ms.body.draw(aPos, aNormal, aColor, aMat)
+            setTint(0xFFFFFF, 0f)
+        }
 
-        if (drawRider) em.riderOnBike.draw(aPos, aNormal, aColor, aMat)
+        if (drawRider) {
+            setModelAndMVP(modelMatrix)
+            em.riderOnBike.draw(aPos, aNormal, aColor, aMat)
+        }
 
-        // Glowing rear brake lights when braking or stopping!
+        // Dynamic glowing rear brake lights
         if (braking) {
             setTint(0xFF1E1E, 1f)
             val tailZ = -length * 0.485f
             val tailY = if (style == VehicleStyle.BUS || style == VehicleStyle.TRUCK) 0.94f else 0.78f
-            val spread = if (style == VehicleStyle.SPORTS_BIKE || style == VehicleStyle.STREET_BIKE || style == VehicleStyle.SUPERBIKE || style == VehicleStyle.CRUISER_BIKE || style == VehicleStyle.DIRT_BIKE || style == VehicleStyle.SCOOTER) 0f else width * 0.34f
+            val isBike = style in setOf(
+                VehicleStyle.SPORTS_BIKE, VehicleStyle.STREET_BIKE,
+                VehicleStyle.SUPERBIKE, VehicleStyle.CRUISER_BIKE,
+                VehicleStyle.DIRT_BIKE, VehicleStyle.SCOOTER
+            )
+            val spread = if (isBike) 0f else width * 0.34f
             if (spread == 0f) {
                 Matrix.setIdentityM(childMatrix, 0)
                 Matrix.translateM(childMatrix, 0, 0f, tailY + 0.14f, tailZ)
@@ -645,19 +756,22 @@ class GameRenderer(
             setTint(0xFFFFFF, 0f)
         }
 
-        val spinDeg = Math.toDegrees(wheelSpinRad.toDouble()).toFloat()
-        for ((wIdx, pos) in ms.wheelPositions.withIndex()) {
-            val isFront = wIdx in ms.frontWheelSteerIndices
-            val wheelMesh = if (!isFront && ms.rearWheel != null) ms.rearWheel else ms.wheel
-            Matrix.setIdentityM(childMatrix, 0)
-            Matrix.translateM(childMatrix, 0, pos.first, pos.second, pos.third)
-            if (isFront && steerDeg != 0f) {
-                Matrix.rotateM(childMatrix, 0, -steerDeg, 0f, 1f, 0f)
+        // Skip procedural wheels when a complete real GLB model is rendered!
+        if (glbMesh == null) {
+            val spinDeg = Math.toDegrees(wheelSpinRad.toDouble()).toFloat()
+            for ((wIdx, pos) in ms.wheelPositions.withIndex()) {
+                val isFront = wIdx in ms.frontWheelSteerIndices
+                val wheelMesh = if (!isFront && ms.rearWheel != null) ms.rearWheel else ms.wheel
+                Matrix.setIdentityM(childMatrix, 0)
+                Matrix.translateM(childMatrix, 0, pos.first, pos.second, pos.third)
+                if (isFront && steerDeg != 0f) {
+                    Matrix.rotateM(childMatrix, 0, -steerDeg, 0f, 1f, 0f)
+                }
+                Matrix.rotateM(childMatrix, 0, spinDeg, 1f, 0f, 0f)
+                Matrix.multiplyMM(wheelMatrix, 0, modelMatrix, 0, childMatrix, 0)
+                setModelAndMVP(wheelMatrix)
+                wheelMesh.draw(aPos, aNormal, aColor, aMat)
             }
-            Matrix.rotateM(childMatrix, 0, spinDeg, 1f, 0f, 0f)
-            Matrix.multiplyMM(wheelMatrix, 0, modelMatrix, 0, childMatrix, 0)
-            setModelAndMVP(wheelMatrix)
-            wheelMesh.draw(aPos, aNormal, aColor, aMat)
         }
     }
 
@@ -714,4 +828,23 @@ class GameRenderer(
     }
 
     private fun mix(a: Float, b: Float, t: Float): Float = a + (b - a) * t.coerceIn(0f, 1f)
+
+    companion object {
+        // Adjust to 90f, -90f, or 180f if a downloaded GLB model faces sideways or backwards
+        private const val PLAYER_GLB_YAW_FIX = 0f
+        private val GLB_YAW_FIX: Map<VehicleStyle, Float> = mapOf(
+            VehicleStyle.SPORTS_BIKE to 0f,
+            VehicleStyle.STREET_BIKE to 0f,
+            VehicleStyle.CRUISER_BIKE to 0f,
+            VehicleStyle.DIRT_BIKE to 0f,
+            VehicleStyle.SCOOTER to 0f,
+            VehicleStyle.SUPERBIKE to 0f,
+            VehicleStyle.SEDAN_CAR to 0f,
+            VehicleStyle.SUV to 0f,
+            VehicleStyle.JEEP to 0f,
+            VehicleStyle.BUS to 0f,
+            VehicleStyle.TRUCK to 0f,
+            VehicleStyle.AUTO_RICKSHAW to 0f
+        )
+    }
 }
