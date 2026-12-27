@@ -543,7 +543,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
             }
         } else {
             reverseHoldTimer = 0f
-            val drag = if (input.handbrake) 16f else 4.8f
+            val drag = if (input.handbrake) 16f else 0.7f + 0.0016f * v.speed * v.speed
             if (v.speed > 0f) v.speed = (v.speed - drag * dt).coerceAtLeast(0f)
             else v.speed = (v.speed + drag * dt).coerceAtMost(0f)
         }
@@ -558,10 +558,13 @@ class GameSimulation(var listener: SimEventListener? = null) {
         val turnAuthority = (speedAbs / 5f).coerceIn(0f, 1f) * (1f - (speedAbs / 80f).coerceIn(0f, 0.38f))
         val reverseFlip = if (v.speed < -0.2f) -1f else 1f
         val driftBoost = if (input.handbrake && !isBike && speedAbs > 6f) 1.45f else 1.0f
-        v.yaw += -steerInput * spec.handling * turnAuthority * driftBoost * reverseFlip * dt
-
-        val prevSteer = v.steerAngle
-        v.steerAngle = prevSteer + (steerInput * 28f - prevSteer) * (dt * 12f).coerceAtMost(1f)
+        // Handlebar takes a moment to move; tyre grip limits how sharply we turn at speed
+        v.steerAngle += (steerInput * 28f - v.steerAngle) * (dt * 9f).coerceAtMost(1f)
+        val grip = if (input.handbrake) 16f else 11f
+        val yawLimit = grip / speedAbs.coerceAtLeast(1f)
+        val yawRate = (-(v.steerAngle / 28f) * spec.handling * turnAuthority * driftBoost)
+            .coerceIn(-yawLimit, yawLimit) * reverseFlip
+        v.yaw += yawRate * dt
 
         val fx = sin(v.yaw)
         val fz = cos(v.yaw)
@@ -575,7 +578,12 @@ class GameSimulation(var listener: SimEventListener? = null) {
                 listener?.onCrash((speedAbs / 28f).coerceIn(0.3f, 1f))
                 crashCooldown = 0.45f
             }
-            v.speed = -v.speed * 0.3f
+            // Glancing hit: slide along the wall. Head-on hit: small bounce back
+            val slideX = !checkStaticCollision(nextX, v.z, radius) && abs(fx) > 0.35f
+            val slideZ = !checkStaticCollision(v.x, nextZ, radius) && abs(fz) > 0.35f
+            if (slideX) { v.x = nextX; v.speed *= (1f - dt * 2.5f) }
+            else if (slideZ) { v.z = nextZ; v.speed *= (1f - dt * 2.5f) }
+            else v.speed = -v.speed * 0.2f
         } else {
             v.x = nextX
             v.z = nextZ
@@ -609,7 +617,8 @@ class GameSimulation(var listener: SimEventListener? = null) {
         }
 
         val targetRoll = if (isBike) {
-            steerInput * spec.leanMaxDeg * (speedAbs / 18f).coerceIn(0f, 1f)
+            Math.toDegrees(atan2((-yawRate * v.speed).toDouble(), 9.8)).toFloat()
+                .coerceIn(-spec.leanMaxDeg, spec.leanMaxDeg)
         } else {
             -steerInput * 4.5f * (speedAbs / 20f).coerceIn(0f, 1f)
         }
