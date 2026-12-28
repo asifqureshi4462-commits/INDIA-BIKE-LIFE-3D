@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.MissionCatalog
 import com.example.data.VehicleCatalog
+import com.example.game.world.maps.Maps
 import com.example.ui.GameUiState
 import com.example.ui.theme.AsphaltObsidian
 import com.example.ui.theme.BrandCrimson
@@ -76,7 +77,8 @@ fun MainMenuScreen(
     onSettings: () -> Unit,
     onRequestExit: () -> Unit,
     onConfirmExit: () -> Unit,
-    onDismissExit: () -> Unit
+    onDismissExit: () -> Unit,
+    onSelectMap: (String) -> Unit
 ) {
     val activeBike = VehicleCatalog.byId(state.save.selectedVehicleId)
 
@@ -237,6 +239,34 @@ fun MainMenuScreen(
                     style = MaterialTheme.typography.labelLarge,
                     color = BrandGold,
                     fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // Map selector
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .clip(RoundedCornerShape(14.dp))
+                .background(GlassOverlayCard)
+                .border(1.dp, StrokeGold, RoundedCornerShape(14.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("SELECT MAP", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            Maps.ALL.forEach { map ->
+                val selected = map.id == state.save.selectedMapId
+                Text(
+                    text = map.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (selected) AsphaltObsidian else IndiaWhite,
+                    modifier = Modifier
+                        .width(150.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (selected) BrandGold else Color(0x24FFFFFF))
+                        .clickable { onSelectMap(map.id) }
+                        .testTag("map_select_${map.id}")
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 )
             }
         }

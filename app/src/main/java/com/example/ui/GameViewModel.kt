@@ -30,6 +30,7 @@ import com.example.game.simulation.GameSimulation
 import com.example.game.simulation.HudSnapshot
 import com.example.game.simulation.SimEventListener
 import com.example.game.simulation.SimMode
+import com.example.game.world.maps.Maps
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -79,6 +80,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
         val color = loaded.vehicleColors[selectedSpec.id] ?: selectedSpec.defaultColorHex
         sim.settings = loaded.settings
         sim.resetWorld(selectedSpec, color)
+        sim.loadMap(loaded.selectedMapId)
         sim.showcaseSpec = selectedSpec
         sim.showcaseColorHex = color
         audio.applySettings(loaded.settings)
@@ -186,7 +188,19 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
         sim.mode = SimMode.PLAYING
         _uiState.update { it.copy(screen = AppScreen.PLAYING, paused = false, missionResult = null, showFullMap = false) }
         updateTiltRegistration()
-        showToast("Free Ride — Explore City, Village, Town & Mountains!")
+        showToast(
+            if (_uiState.value.save.selectedMapId == "india_classic") "Free Ride — Explore City, Village, Town & Mountains!"
+            else "Free Ride — ${Maps.byId(_uiState.value.save.selectedMapId).title} (preview)"
+        )
+    }
+
+    fun selectMap(id: String) {
+        if (id == _uiState.value.save.selectedMapId) return
+        audio.playUiClick()
+        val updated = _uiState.value.save.copy(selectedMapId = id)
+        saveManager.save(updated)
+        _uiState.update { it.copy(save = updated) }
+        sim.post { sim.loadMap(id) }
     }
 
     fun openMissions() {
@@ -299,7 +313,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application), S
     fun launchMission(mission: MissionDef) {
         audio.playUiClick()
         clearInputs()
-        sim.startMission(mission)
+        // Missions use the original map's coordinates.
+        selectMap("india_classic")
+        sim.post { sim.startMission(mission) }
         _uiState.update { it.copy(screen = AppScreen.PLAYING, paused = false, missionResult = null, showFullMap = false) }
         updateTiltRegistration()
     }

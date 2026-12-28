@@ -61,6 +61,7 @@ import com.example.R
 import com.example.game.world.OuterWorld
 import com.example.game.world.Town
 import com.example.game.world.WorldData
+import com.example.game.world.maps.Maps
 import com.example.ui.GameUiState
 import com.example.ui.MissionResult
 import com.example.ui.theme.AsphaltObsidian
@@ -172,6 +173,7 @@ fun FullMapOverlay(
     onFastTravel: (Float, Float, Float, String) -> Unit
 ) {
     val hud = state.hud
+    val map = Maps.byId(state.save.selectedMapId)
     // 0 = Core, 1 = City + Highway Town (default), 2 = Full 8km World
     var zoomMode by remember { mutableIntStateOf(1) }
 
@@ -194,7 +196,7 @@ fun FullMapOverlay(
                     .clipToBounds()
             ) {
                 Canvas(modifier = Modifier.fillMaxSize().padding(12.dp).clipToBounds()) {
-                    val (centerWX, centerWZ, spanW, spanH) = when (zoomMode) {
+                    val (centerWX, centerWZ, spanW, spanH) = if (!map.isClassic) floatArrayOf(-150f, 400f, 3900f, 4400f) else when (zoomMode) {
                         0 -> floatArrayOf(-15f, -5f, WorldData.WORLD_HALF * 2.05f, WorldData.WORLD_HALF * 2.05f)
                         1 -> floatArrayOf(330f, 0f, 1140f, 680f)
                         else -> floatArrayOf(0f, 0f, OuterWorld.HALF * 2.05f, OuterWorld.HALF * 2.05f)
@@ -204,53 +206,59 @@ fun FullMapOverlay(
                     val cy = size.height * 0.5f
                     fun toPt(wx: Float, wz: Float) = Offset(cx + (wx - centerWX) * scale, cy + (wz - centerWZ) * scale)
 
-                    // Outer Northern Mountains tint
-                    if (zoomMode == 2) {
-                        drawRect(Color(0x336C8AA8), toPt(-OuterWorld.HALF, -OuterWorld.HALF), Size(OuterWorld.HALF * 2f * scale, (OuterWorld.HALF - 600f) * scale))
-                    }
-
-                    // Core biome zones tint
-                    drawRect(Color(0x33246F2A), toPt(-200f, 75f), Size(145f * scale, 130f * scale))
-                    drawRect(Color(0x339F9359), toPt(-200f, -150f), Size(145f * scale, 225f * scale))
-                    drawRect(Color(0x334E7D44), toPt(20f, -200f), Size(180f * scale, 120f * scale))
-
-                    // Highway Town zone & Bus Stand yard
-                    drawRect(Color(0x3DF4A259), toPt(Town.MIN_X, Town.MIN_Z), Size((Town.MAX_X - Town.MIN_X) * scale, (Town.MAX_Z - Town.MIN_Z) * scale))
-                    drawRect(Color(0x551D7874), toPt(590f, 7f), Size(110f * scale, 55f * scale))
-
-                    // Continuous River
-                    val rx = toPt(WorldData.RIVER_CENTER_X, 0f).x
-                    val riverW = (24f * scale).coerceAtLeast(3f)
-                    drawRect(Color(0xFF199AD4), Offset(rx - riverW * 0.5f, 0f), Size(riverW, size.height))
-
-                    // Endless Cross-Highways + Core Roads + Town Streets
-                    val rc = Color(0xFF8B99AC)
-                    val highwayW = if (zoomMode == 2) 3.5f else 5f
-                    drawLine(rc, toPt(-OuterWorld.HALF, 0f), toPt(OuterWorld.HALF, 0f), highwayW)
-                    drawLine(rc, toPt(0f, -OuterWorld.HALF), toPt(0f, OuterWorld.HALF), highwayW)
-
-                    if (zoomMode < 2) {
-                        val subW = if (zoomMode == 0) 5f else 3f
-                        drawLine(rc, toPt(-146f, 75f), toPt(84f, 75f), subW)
-                        drawLine(rc, toPt(-8f, -75f), toPt(84f, -75f), subW)
-                        drawLine(rc, toPt(75f, -84f), toPt(75f, 84f), subW)
-                        drawLine(rc, toPt(-138f, -54f), toPt(-138f, 142f), subW * 0.8f)
-                        drawLine(rc, toPt(-142f, 138f), toPt(-74f, 138f), subW * 0.8f)
-                        drawLine(rc, toPt(-78f, 74f), toPt(-78f, 142f), subW * 0.8f)
-                        // Mountain switchback road
-                        drawLine(rc, toPt(75f, -75f), toPt(132f, -138f), subW * 0.8f)
-                        drawLine(rc, toPt(132f, -138f), toPt(62f, -165f), subW * 0.8f)
-
-                        for (sz in Town.STREET_Z) {
-                            drawLine(rc, toPt(Town.MIN_X, sz), toPt(Town.MAX_X, sz), subW * 0.8f)
+                    if (map.isClassic) {
+                        // Outer Northern Mountains tint
+                        if (zoomMode == 2) {
+                            drawRect(Color(0x336C8AA8), toPt(-OuterWorld.HALF, -OuterWorld.HALF), Size(OuterWorld.HALF * 2f * scale, (OuterWorld.HALF - 600f) * scale))
                         }
-                        for (cxT in Town.CROSS_X) {
-                            drawLine(rc, toPt(cxT, -140f), toPt(cxT, 140f), subW * 0.8f)
+
+                        // Core biome zones tint
+                        drawRect(Color(0x33246F2A), toPt(-200f, 75f), Size(145f * scale, 130f * scale))
+                        drawRect(Color(0x339F9359), toPt(-200f, -150f), Size(145f * scale, 225f * scale))
+                        drawRect(Color(0x334E7D44), toPt(20f, -200f), Size(180f * scale, 120f * scale))
+
+                        // Highway Town zone & Bus Stand yard
+                        drawRect(Color(0x3DF4A259), toPt(Town.MIN_X, Town.MIN_Z), Size((Town.MAX_X - Town.MIN_X) * scale, (Town.MAX_Z - Town.MIN_Z) * scale))
+                        drawRect(Color(0x551D7874), toPt(590f, 7f), Size(110f * scale, 55f * scale))
+
+                        // Continuous River
+                        val rx = toPt(WorldData.RIVER_CENTER_X, 0f).x
+                        val riverW = (24f * scale).coerceAtLeast(3f)
+                        drawRect(Color(0xFF199AD4), Offset(rx - riverW * 0.5f, 0f), Size(riverW, size.height))
+
+                        // Endless Cross-Highways + Core Roads + Town Streets
+                        val rc = Color(0xFF8B99AC)
+                        val highwayW = if (zoomMode == 2) 3.5f else 5f
+                        drawLine(rc, toPt(-OuterWorld.HALF, 0f), toPt(OuterWorld.HALF, 0f), highwayW)
+                        drawLine(rc, toPt(0f, -OuterWorld.HALF), toPt(0f, OuterWorld.HALF), highwayW)
+
+                        if (zoomMode < 2) {
+                            val subW = if (zoomMode == 0) 5f else 3f
+                            drawLine(rc, toPt(-146f, 75f), toPt(84f, 75f), subW)
+                            drawLine(rc, toPt(-8f, -75f), toPt(84f, -75f), subW)
+                            drawLine(rc, toPt(75f, -84f), toPt(75f, 84f), subW)
+                            drawLine(rc, toPt(-138f, -54f), toPt(-138f, 142f), subW * 0.8f)
+                            drawLine(rc, toPt(-142f, 138f), toPt(-74f, 138f), subW * 0.8f)
+                            drawLine(rc, toPt(-78f, 74f), toPt(-78f, 142f), subW * 0.8f)
+                            // Mountain switchback road
+                            drawLine(rc, toPt(75f, -75f), toPt(132f, -138f), subW * 0.8f)
+                            drawLine(rc, toPt(132f, -138f), toPt(62f, -165f), subW * 0.8f)
+
+                            for (sz in Town.STREET_Z) {
+                                drawLine(rc, toPt(Town.MIN_X, sz), toPt(Town.MAX_X, sz), subW * 0.8f)
+                            }
+                            for (cxT in Town.CROSS_X) {
+                                drawLine(rc, toPt(cxT, -140f), toPt(cxT, 140f), subW * 0.8f)
+                            }
+                        }
+                    } else {
+                        for (route in map.routes) for (n in 0 until route.size - 1) {
+                            drawLine(Color(0xFF8B99AC), toPt(route[n].x, route[n].z), toPt(route[n + 1].x, route[n + 1].z), 4f)
                         }
                     }
 
                     // Landmark dots
-                    for (lm in WorldData.LANDMARKS) {
+                    for (lm in map.landmarks) {
                         val pt = toPt(lm.x, lm.z)
                         if (pt.x in -6f..size.width + 6f && pt.y in -6f..size.height + 6f) {
                             drawCircle(Color(lm.colorHex or 0xFF000000.toInt()), radius = if (zoomMode == 2) 5f else 6.5f, center = pt)
@@ -282,7 +290,7 @@ fun FullMapOverlay(
                 }
 
                 // Zoom toggle bar (top-left of map)
-                Row(
+                if (map.isClassic) Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(10.dp)
@@ -327,7 +335,7 @@ fun FullMapOverlay(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         LegendDot("You", BrandGold)
-                        LegendDot("Town", Color(0xFFF4A259))
+                        if (map.isClassic) LegendDot("Town", Color(0xFFF4A259))
                         LegendDot("Target", BrandCrimson)
                     }
                 }
@@ -364,7 +372,7 @@ fun FullMapOverlay(
                 }
                 Text("Tap any location to fast travel:", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(WorldData.LANDMARKS) { lm ->
+                    items(map.landmarks) { lm ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

@@ -8,7 +8,8 @@ import com.example.data.VehicleCatalog
 import com.example.data.VehicleCategory
 import com.example.data.VehicleSpec
 import com.example.data.VehicleStyle
-import com.example.game.world.OuterWorld
+import com.example.game.world.maps.GameMap
+import com.example.game.world.maps.Maps
 import com.example.game.world.Town
 import com.example.game.world.WorldData
 import kotlin.math.PI
@@ -146,6 +147,22 @@ class GameSimulation(var listener: SimEventListener? = null) {
 
     val input = InputState()
 
+    /** Active world. Change it with [loadMap]; while the renderer runs, do so through [post]. */
+    @Volatile var map: GameMap = Maps.ALL.first()
+        private set
+    private val commands = java.util.concurrent.ConcurrentLinkedQueue<() -> Unit>()
+
+    /** Run an action on the simulation (GL) thread at the start of the next frame. */
+    fun post(action: () -> Unit) { commands.add(action) }
+
+    fun loadMap(id: String) {
+        val next = Maps.byId(id)
+        if (next === map) return
+        val main = worldVehicles.first()
+        map = next
+        resetWorld(main.spec, main.colorHex)
+    }
+
     // Player on-foot state
     var playerX = 0f
     var playerY = 0f
@@ -208,16 +225,16 @@ class GameSimulation(var listener: SimEventListener? = null) {
             VehicleEntity(
                 id = "player_main",
                 spec = playerSpec,
-                x = 0f,
-                y = WorldData.getDriveHeight(0f, 14f),
-                z = 14f,
-                yaw = PI.toFloat(),
+                x = map.spawnX,
+                y = map.driveHeight(map.spawnX, map.spawnZ),
+                z = map.spawnZ,
+                yaw = Math.toRadians(map.spawnYawDeg.toDouble()).toFloat(),
                 colorHex = colorHex
             )
         )
-        for ((idx, spot) in WorldData.PARKED_VEHICLES.withIndex()) {
+        for ((idx, spot) in map.parkedVehicles.withIndex()) {
             val spec = VehicleCatalog.byId(spot.vehicleId)
-            val y = WorldData.getDriveHeight(spot.x, spot.z)
+            val y = map.driveHeight(spot.x, spot.z)
             worldVehicles.add(
                 VehicleEntity(
                     id = "parked_$idx",
@@ -231,16 +248,20 @@ class GameSimulation(var listener: SimEventListener? = null) {
 
         activeVehicleIndex = 0
         inVehicle = true
-        playerX = 0f; playerY = worldVehicles[0].y; playerZ = 14f; playerYaw = PI.toFloat()
+        playerX = map.spawnX; playerY = worldVehicles[0].y; playerZ = map.spawnZ; playerYaw = worldVehicles[0].yaw
         nitroFuel = 100f
         reverseHoldTimer = 0f
         collectedCoins.clear()
         activeMission = null
         checkpointIdx = 0
         missionTimeLeft = 0f
-        spawnTrafficPool()
-        spawnTownTraffic()
-        spawnPedestrians()
+        traffic.clear()
+        pedestrians.clear()
+        if (map.isClassic) {
+            spawnTrafficPool()
+            spawnTownTraffic()
+            spawnPedestrians()
+        }
         snapCameraBehindActive()
         snapshotTimer = 1f
         updateSnapshot(forcePoints = true)
@@ -253,7 +274,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
             worldVehicles[0] = VehicleEntity(
                 id = "player_main",
                 spec = spec,
-                x = x, y = WorldData.getDriveHeight(x, z), z = z, yaw = yaw,
+                x = x, y = map.driveHeight(x, z), z = z, yaw = yaw,
                 colorHex = colorHex
             )
         }
@@ -274,7 +295,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
             activeVehicleIndex = 0
             inVehicle = true
             val v = worldVehicles[0]
-            v.x = start.x; v.z = start.z; v.y = WorldData.getDriveHeight(start.x, start.z); v.yaw = yaw
+            v.x = start.x; v.z = start.z; v.y = map.driveHeight(start.x, start.z); v.yaw = yaw
             v.speed = 0f; v.fuel = 100f; v.health = 100f
         }
         mode = SimMode.PLAYING
@@ -288,7 +309,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
     }
 
     fun teleportTo(x: Float, z: Float, yawDeg: Float) {
-        val y = WorldData.getDriveHeight(x, z)
+        val y = map.driveHeight(x, z)
         val yaw = Math.toRadians(yawDeg.toDouble()).toFloat()
         if (inVehicle && activeVehicleIndex in worldVehicles.indices) {
             val v = worldVehicles[activeVehicleIndex]
@@ -302,7 +323,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
         val cur = worldVehicles.getOrNull(activeVehicleIndex)
         val px = if (inVehicle && cur != null) cur.x else playerX
         val pz = if (inVehicle && cur != null) cur.z else playerZ
-        val pt = WorldData.findNearestRoadPoint(px, pz)
+        val pt = map.nearestRoadPoint(px, pz)
         teleportTo(pt.x, pt.z, pt.yawDeg)
         if (inVehicle && cur != null) {
             cur.health = cur.health.coerceAtLeast(60f)
@@ -328,7 +349,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
             val rz = sin(v.yaw)
             playerX = v.x - rx * (v.spec.width * 0.8f + 1.0f)
             playerZ = v.z - rz * (v.spec.width * 0.8f + 1.0f)
-            playerY = WorldData.getDriveHeight(playerX, playerZ)
+            playerY = map.driveHeight(playerX, playerZ)
             playerYaw = v.yaw
             playerVy = 0f
             v.speed *= 0.35f
@@ -395,7 +416,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
             traffic.add(
                 TrafficEntity(
                     style = style, loopIndex = loopIdx, wpIndex = nextIdx,
-                    x = x, y = WorldData.getDriveHeight(x, z), z = z,
+                    x = x, y = map.driveHeight(x, z), z = z,
                     yaw = yaw, speed = spd, cruiseSpeed = spd,
                     colorHex = col, length = len, width = wid
                 )
@@ -437,6 +458,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
     }
 
     fun step(rawDt: Float) {
+        while (true) (commands.poll() ?: break).invoke()
         val dt = rawDt.coerceIn(0.001f, 0.05f)
         elapsedTime += dt
         trafficSignalPhase = (trafficSignalPhase + dt) % 18f
@@ -568,8 +590,8 @@ class GameSimulation(var listener: SimEventListener? = null) {
 
         val fx = sin(v.yaw)
         val fz = cos(v.yaw)
-        val nextX = (v.x + fx * v.speed * dt).coerceIn(-OuterWorld.HALF + 8f, OuterWorld.HALF - 8f)
-        val nextZ = (v.z + fz * v.speed * dt).coerceIn(-OuterWorld.HALF + 8f, OuterWorld.HALF - 8f)
+        val nextX = (v.x + fx * v.speed * dt).coerceIn(-map.halfSize + 8f, map.halfSize - 8f)
+        val nextZ = (v.z + fz * v.speed * dt).coerceIn(-map.halfSize + 8f, map.halfSize - 8f)
 
         val radius = spec.width * 0.55f + 0.35f
         if (checkStaticCollision(nextX, nextZ, radius)) {
@@ -589,13 +611,13 @@ class GameSimulation(var listener: SimEventListener? = null) {
             v.z = nextZ
         }
 
-        if (WorldData.isInDeepWater(v.x, v.z)) {
+        if (map.isInDeepWater(v.x, v.z)) {
             v.speed *= 0.65f
-            val pushDir = if (v.x > WorldData.RIVER_CENTER_X) 1f else -1f
+            val pushDir = map.waterPushDir(v.x)
             v.x += pushDir * 1.4f
         }
 
-        val groundH = WorldData.getDriveHeight(v.x, v.z)
+        val groundH = map.driveHeight(v.x, v.z)
         if (v.y > groundH + 0.12f || v.vy > 0.2f) {
             v.vy -= 19.5f * dt
             v.y += v.vy * dt
@@ -624,8 +646,8 @@ class GameSimulation(var listener: SimEventListener? = null) {
         }
         v.roll += (targetRoll - v.roll) * (dt * 9f).coerceAtMost(1f)
 
-        val aheadH = WorldData.getDriveHeight(v.x + fx * 1.6f, v.z + fz * 1.6f)
-        val behindH = WorldData.getDriveHeight(v.x - fx * 1.6f, v.z - fz * 1.6f)
+        val aheadH = map.driveHeight(v.x + fx * 1.6f, v.z + fz * 1.6f)
+        val behindH = map.driveHeight(v.x - fx * 1.6f, v.z - fz * 1.6f)
         val slopePitch = -Math.toDegrees(atan2((aheadH - behindH).toDouble(), 3.2)).toFloat().coerceIn(-25f, 25f)
         val accelPitch = if (input.throttle && v.fuel > 0.1f) {
             if (isBike && input.nitro && speedAbs > 8f) -7.5f else -3.0f
@@ -705,9 +727,9 @@ class GameSimulation(var listener: SimEventListener? = null) {
             val targetYaw = atan2(mx, mz)
             playerYaw = lerpAngle(playerYaw, targetYaw, (dt * 10f).coerceAtMost(1f))
 
-            val nx = (playerX + mx * moveSpeed * dt).coerceIn(-OuterWorld.HALF + 8f, OuterWorld.HALF - 8f)
-            val nz = (playerZ + mz * moveSpeed * dt).coerceIn(-OuterWorld.HALF + 8f, OuterWorld.HALF - 8f)
-            if (!checkStaticCollision(nx, nz, 0.55f) && !WorldData.isInDeepWater(nx, nz)) {
+            val nx = (playerX + mx * moveSpeed * dt).coerceIn(-map.halfSize + 8f, map.halfSize - 8f)
+            val nz = (playerZ + mz * moveSpeed * dt).coerceIn(-map.halfSize + 8f, map.halfSize - 8f)
+            if (!checkStaticCollision(nx, nz, 0.55f) && !map.isInDeepWater(nx, nz)) {
                 playerX = nx; playerZ = nz
             }
             playerMoveSpeed = joyMag * moveSpeed
@@ -723,7 +745,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
         }
         input.jumpQueued = false
 
-        val groundH = WorldData.getDriveHeight(playerX, playerZ)
+        val groundH = map.driveHeight(playerX, playerZ)
         playerVy -= 20f * dt
         playerY += playerVy * dt
         if (playerY <= groundH) {
@@ -756,7 +778,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
             val fx = sin(t.yaw); val fz = cos(t.yaw)
 
             var shouldSlow = false
-            for (sig in WorldData.SIGNALS) {
+            for (sig in map.signals) {
                 val sx = sig.x - t.x; val sz = sig.z - t.z
                 val sd = sqrt(sx * sx + sz * sz)
                 if (sd in 4.5f..12.5f) {
@@ -799,7 +821,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
             t.speed += (targetSpd - t.speed) * (dt * 3.8f).coerceAtMost(1f)
             t.x += fx * t.speed * dt
             t.z += fz * t.speed * dt
-            t.y = WorldData.getDriveHeight(t.x, t.z)
+            t.y = map.driveHeight(t.x, t.z)
             t.wheelSpin += t.speed * 2.5f * dt
         }
     }
@@ -846,7 +868,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
             pedestrians.add(
                 PedestrianEntity(
                     x = x,
-                    y = WorldData.getTerrainHeight(x, z) + 0.14f,
+                    y = map.terrainHeight(x, z) + 0.14f,
                     z = z,
                     yaw = yaw,
                     minCoord = s.minC,
@@ -888,7 +910,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
                 else if (p.x <= p.minCoord) { p.x = p.minCoord; p.dir = 1f }
                 p.yaw = if (p.dir > 0f) (PI * 0.5).toFloat() else (-PI * 0.5).toFloat()
             }
-            p.y = WorldData.getTerrainHeight(p.x, p.z) + 0.14f
+            p.y = map.terrainHeight(p.x, p.z) + 0.14f
             p.walkCycle += dt * p.speed * 4.5f
         }
     }
@@ -899,9 +921,9 @@ class GameSimulation(var listener: SimEventListener? = null) {
         val pz = if (inVehicle && cur != null) cur.z else playerZ
 
         if (coinCooldown <= 0f) {
-            for (i in WorldData.COINS.indices) {
+            for (i in map.coins.indices) {
                 if (i in collectedCoins) continue
-                val c = WorldData.COINS[i]
+                val c = map.coins[i]
                 val dx = px - c.x; val dz = pz - c.z
                 if (dx * dx + dz * dz < 12f) {
                     collectedCoins.add(i)
@@ -938,7 +960,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
         val v = worldVehicles.getOrNull(activeVehicleIndex) ?: return
         if (abs(v.speed) > 4.5f) return
 
-        for (zone in WorldData.SERVICE_ZONES) {
+        for (zone in map.serviceZones) {
             val dx = v.x - zone.x; val dz = v.z - zone.z
             if (dx * dx + dz * dz <= zone.radius * zone.radius) {
                 if (zone.isFuel && v.fuel < 99.5f) {
@@ -1048,7 +1070,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
         camX += (targetX - camX) * smooth
         camY += (targetY - camY) * smooth
         camZ += (targetZ - camZ) * smooth
-        val minCamY = WorldData.getTerrainHeight(camX, camZ) + if (cameraMode == CameraMode.COCKPIT) 0.9f else 1.4f
+        val minCamY = map.terrainHeight(camX, camZ) + if (cameraMode == CameraMode.COCKPIT) 0.9f else 1.4f
         if (camY < minCamY) camY = minCamY
         lookX += (lx - lookX) * smooth
         lookY += (ly - lookY) * smooth
@@ -1066,16 +1088,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
         lookZ = v.z + fz * 4f
     }
 
-    private fun checkStaticCollision(x: Float, z: Float, r: Float): Boolean {
-        if (!OuterWorld.isCore(x, z) && OuterWorld.hitsTree(x, z, r)) return true
-        if (Town.hits(x, z, r) || Town.hitsStand(x, z, r)) return true
-        for (c in WorldData.COLLIDERS) {
-            if (x + r > c.minX && x - r < c.maxX && z + r > c.minZ && z - r < c.maxZ) {
-                return true
-            }
-        }
-        return false
-    }
+    private fun checkStaticCollision(x: Float, z: Float, r: Float): Boolean = map.hitsStatic(x, z, r)
 
     private fun lerpAngle(a: Float, b: Float, t: Float): Float {
         var diff = (b - a) % (2f * PI.toFloat())
@@ -1136,7 +1149,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
             fuel = v?.fuel ?: 100f,
             health = v?.health ?: 100f,
             nitro = nitroFuel,
-            zoneName = WorldData.getZoneName(px, pz),
+            zoneName = map.zoneName(px, pz),
             nearbyVehicleName = nearby,
             playerX = px,
             playerZ = pz,

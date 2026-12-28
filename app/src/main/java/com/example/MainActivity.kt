@@ -143,7 +143,8 @@ private fun GameRoot(
                 onSettings = { viewModel.openSettings() },
                 onRequestExit = { viewModel.requestExitDialog(true) },
                 onConfirmExit = onExitApp,
-                onDismissExit = { viewModel.requestExitDialog(false) }
+                onDismissExit = { viewModel.requestExitDialog(false) },
+                onSelectMap = { viewModel.selectMap(it) }
             )
             AppScreen.GARAGE -> GarageScreen(
                 state = state,

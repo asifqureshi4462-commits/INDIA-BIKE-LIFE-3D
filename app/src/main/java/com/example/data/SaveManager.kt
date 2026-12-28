@@ -63,7 +63,8 @@ class SaveManager(context: Context) {
                 vehicleColors = colors,
                 completedMissionIds = completed,
                 totalDistanceKm = json.optDouble("totalDistanceKm", 0.0).toFloat(),
-                settings = settings
+                settings = settings,
+                selectedMapId = json.optString("selectedMapId", "india_classic")
             )
         }.getOrDefault(SaveData())
     }
@@ -71,6 +72,7 @@ class SaveManager(context: Context) {
     fun save(data: SaveData) {
         val json = JSONObject().apply {
             put("coins", data.coins)
+            put("selectedMapId", data.selectedMapId)
             put("selectedVehicleId", data.selectedVehicleId)
             put("totalDistanceKm", data.totalDistanceKm.toDouble())
             put("unlocked", JSONArray().apply {

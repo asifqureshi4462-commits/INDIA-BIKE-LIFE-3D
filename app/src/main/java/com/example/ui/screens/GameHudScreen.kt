@@ -74,6 +74,8 @@ import com.example.data.VehicleStyle
 import com.example.game.simulation.InputState
 import com.example.game.world.Town
 import com.example.game.world.WorldData
+import com.example.game.world.maps.GameMap
+import com.example.game.world.maps.Maps
 import com.example.ui.GameUiState
 import com.example.ui.theme.AsphaltObsidian
 import com.example.ui.theme.BrandCrimson
@@ -122,6 +124,7 @@ fun GameHudScreen(
             verticalAlignment = Alignment.Top
         ) {
             MiniMapWidget(
+                map = Maps.byId(state.save.selectedMapId),
                 hudX = hud.playerX,
                 hudZ = hud.playerZ,
                 hudYaw = hud.playerYaw,
@@ -644,6 +647,7 @@ private fun VirtualJoystick(
 
 @Composable
 fun MiniMapWidget(
+    map: GameMap,
     hudX: Float,
     hudZ: Float,
     hudYaw: Float,
@@ -669,45 +673,51 @@ fun MiniMapWidget(
             val cy = size.height * 0.5f
             fun toScreen(wx: Float, wz: Float): Offset = Offset(cx + (wx - hudX) * scale, cy + (wz - hudZ) * scale)
 
-            // Highway Town block tint
-            val tTopLeft = toScreen(Town.MIN_X, Town.MIN_Z)
-            drawRect(
-                color = Color(0x38F4A259),
-                topLeft = tTopLeft,
-                size = Size((Town.MAX_X - Town.MIN_X) * scale, (Town.MAX_Z - Town.MIN_Z) * scale)
-            )
-            // Town bus stand yard
-            val bsTL = toScreen(590f, 7f)
-            drawRect(
-                color = Color(0x441D7874),
-                topLeft = bsTL,
-                size = Size(110f * scale, 55f * scale)
-            )
+            if (map.isClassic) {
+                // Highway Town block tint
+                val tTopLeft = toScreen(Town.MIN_X, Town.MIN_Z)
+                drawRect(
+                    color = Color(0x38F4A259),
+                    topLeft = tTopLeft,
+                    size = Size((Town.MAX_X - Town.MIN_X) * scale, (Town.MAX_Z - Town.MIN_Z) * scale)
+                )
+                // Town bus stand yard
+                val bsTL = toScreen(590f, 7f)
+                drawRect(
+                    color = Color(0x441D7874),
+                    topLeft = bsTL,
+                    size = Size(110f * scale, 55f * scale)
+                )
 
-            // Continuous river
-            val rx = toScreen(WorldData.RIVER_CENTER_X, 0f).x
-            drawRect(Color(0xFF199AD4), Offset(rx - 5f, 0f), Size(10f, size.height))
+                // Continuous river
+                val rx = toScreen(WorldData.RIVER_CENTER_X, 0f).x
+                drawRect(Color(0xFF199AD4), Offset(rx - 5f, 0f), Size(10f, size.height))
 
-            // Endless cross-highways + Core ring + Town streets
-            val roadColor = Color(0xFF7B8797)
-            drawLine(roadColor, toScreen(-4000f, 0f), toScreen(4000f, 0f), strokeWidth = 4f)
-            drawLine(roadColor, toScreen(0f, -4000f), toScreen(0f, 4000f), strokeWidth = 4f)
-            drawLine(roadColor, toScreen(-146f, 75f), toScreen(85f, 75f), strokeWidth = 3.5f)
-            drawLine(roadColor, toScreen(-10f, -75f), toScreen(85f, -75f), strokeWidth = 3.5f)
-            drawLine(roadColor, toScreen(75f, -84f), toScreen(75f, 84f), strokeWidth = 3.5f)
-            drawLine(roadColor, toScreen(-138f, -54f), toScreen(-138f, 142f), strokeWidth = 3f)
-            drawLine(roadColor, toScreen(-142f, 138f), toScreen(-74f, 138f), strokeWidth = 3f)
-            drawLine(roadColor, toScreen(-78f, 74f), toScreen(-78f, 142f), strokeWidth = 3f)
+                // Endless cross-highways + Core ring + Town streets
+                val roadColor = Color(0xFF7B8797)
+                drawLine(roadColor, toScreen(-4000f, 0f), toScreen(4000f, 0f), strokeWidth = 4f)
+                drawLine(roadColor, toScreen(0f, -4000f), toScreen(0f, 4000f), strokeWidth = 4f)
+                drawLine(roadColor, toScreen(-146f, 75f), toScreen(85f, 75f), strokeWidth = 3.5f)
+                drawLine(roadColor, toScreen(-10f, -75f), toScreen(85f, -75f), strokeWidth = 3.5f)
+                drawLine(roadColor, toScreen(75f, -84f), toScreen(75f, 84f), strokeWidth = 3.5f)
+                drawLine(roadColor, toScreen(-138f, -54f), toScreen(-138f, 142f), strokeWidth = 3f)
+                drawLine(roadColor, toScreen(-142f, 138f), toScreen(-74f, 138f), strokeWidth = 3f)
+                drawLine(roadColor, toScreen(-78f, 74f), toScreen(-78f, 142f), strokeWidth = 3f)
 
-            for (sz in Town.STREET_Z) {
-                drawLine(roadColor, toScreen(Town.MIN_X, sz), toScreen(Town.MAX_X, sz), strokeWidth = 3f)
-            }
-            for (cxT in Town.CROSS_X) {
-                drawLine(roadColor, toScreen(cxT, -140f), toScreen(cxT, 140f), strokeWidth = 3f)
+                for (sz in Town.STREET_Z) {
+                    drawLine(roadColor, toScreen(Town.MIN_X, sz), toScreen(Town.MAX_X, sz), strokeWidth = 3f)
+                }
+                for (cxT in Town.CROSS_X) {
+                    drawLine(roadColor, toScreen(cxT, -140f), toScreen(cxT, 140f), strokeWidth = 3f)
+                }
+            } else {
+                for (route in map.routes) for (n in 0 until route.size - 1) {
+                    drawLine(Color(0xFF7B8797), toScreen(route[n].x, route[n].z), toScreen(route[n + 1].x, route[n + 1].z), strokeWidth = 4f)
+                }
             }
 
             // Landmark dots
-            for (lm in WorldData.LANDMARKS) {
+            for (lm in map.landmarks) {
                 drawCircle(Color(lm.colorHex or 0xFF000000.toInt()), radius = 3.2f, center = toScreen(lm.x, lm.z))
             }
 

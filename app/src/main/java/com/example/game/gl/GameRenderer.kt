@@ -419,7 +419,8 @@ class GameRenderer(
             GraphicsQuality.MEDIUM -> 18
             GraphicsQuality.HIGH -> 22
         }
-        if (chunks != null && chunks?.res != desiredChunkRes) {
+        val map = sim.map
+        if (chunks != null && (chunks?.res != desiredChunkRes || chunks?.map !== map)) {
             chunks?.releaseOnGlThread()
             chunks = null
         }
@@ -535,82 +536,85 @@ class GameRenderer(
         Matrix.setIdentityM(modelMatrix, 0)
         setModelAndMVP(modelMatrix)
 
-        val streamer = chunks ?: ChunkStreamer(desiredChunkRes).also { chunks = it }
+        val streamer = chunks ?: ChunkStreamer(map, desiredChunkRes).also { chunks = it }
         streamer.update(camX, camZ, quality.drawDistance + 100f)
 
         GLES20.glDisable(GLES20.GL_CULL_FACE)
         bindTex(tx.terrainTex, 0.085f)
-        wm.terrainMesh.draw(aPos, aNormal, aColor, aMat)
+        if (map.isClassic) wm.terrainMesh.draw(aPos, aNormal, aColor, aMat)
         streamer.loaded.values.forEach { it.terrain.draw(aPos, aNormal, aColor, aMat) }
 
         bindTex(tx.asphaltTex, 0.16f)
-        wm.roadsMesh.draw(aPos, aNormal, aColor, aMat)
+        if (map.isClassic) wm.roadsMesh.draw(aPos, aNormal, aColor, aMat)
         streamer.loaded.values.forEach { it.roads.draw(aPos, aNormal, aColor, aMat) }
 
         bindTex(tx.waterTex, 0.06f, 0f, sim.elapsedTime * 0.08f)
-        wm.waterMesh.draw(aPos, aNormal, aColor, aMat)
+        if (map.isClassic) wm.waterMesh.draw(aPos, aNormal, aColor, aMat)
         streamer.loaded.values.forEach { it.water.draw(aPos, aNormal, aColor, aMat) }
 
         GLES20.glUniform2f(uTexScroll, 0f, 0f)
         bindNoTex(tx.whiteTex)
-        wm.foliageMesh.draw(aPos, aNormal, aColor, aMat)
+        if (map.isClassic) wm.foliageMesh.draw(aPos, aNormal, aColor, aMat)
         streamer.loaded.values.forEach { it.trees.draw(aPos, aNormal, aColor, aMat) }
         GLES20.glEnable(GLES20.GL_CULL_FACE)
 
         bindTex(tx.villageWallTex, 0.16f)
-        wm.villageMesh.draw(aPos, aNormal, aColor, aMat)
+        if (map.isClassic) wm.villageMesh.draw(aPos, aNormal, aColor, aMat)
         streamer.loaded.values.forEach { it.buildings.draw(aPos, aNormal, aColor, aMat) }
 
-        bindTex(tx.skyscraperTex, 0.055f)
-        wm.skyscrapersMesh.draw(aPos, aNormal, aColor, aMat)
-        bindTex(tx.sandstoneTex, 0.14f)
-        wm.monumentMesh.draw(aPos, aNormal, aColor, aMat)
-        bindTex(tx.concreteTex, 0.14f)
-        wm.concreteMesh.draw(aPos, aNormal, aColor, aMat)
+        // Hand-built landmarks, signals and aircraft belong to the original map only.
+        if (map.isClassic) {
+            bindTex(tx.skyscraperTex, 0.055f)
+            wm.skyscrapersMesh.draw(aPos, aNormal, aColor, aMat)
+            bindTex(tx.sandstoneTex, 0.14f)
+            wm.monumentMesh.draw(aPos, aNormal, aColor, aMat)
+            bindTex(tx.concreteTex, 0.14f)
+            wm.concreteMesh.draw(aPos, aNormal, aColor, aMat)
 
-        bindNoTex(tx.whiteTex)
-        wm.propsEmissiveMesh.draw(aPos, aNormal, aColor, aMat)
+            bindNoTex(tx.whiteTex)
+            wm.propsEmissiveMesh.draw(aPos, aNormal, aColor, aMat)
 
-        // 4. Dynamic Traffic Signal Lamps
-        val xRed = sim.trafficSignalPhase in 7f..10f || sim.trafficSignalPhase in 15f..18f
-        for (sig in WorldData.SIGNALS) {
-            val isRed = if (sig.axisX) xRed else !xRed
+            // 4. Dynamic Traffic Signal Lamps
+            val xRed = sim.trafficSignalPhase in 7f..10f || sim.trafficSignalPhase in 15f..18f
+            for (sig in WorldData.SIGNALS) {
+                val isRed = if (sig.axisX) xRed else !xRed
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, sig.x + 1.2f, if (isRed) 6.55f else 5.45f, sig.z + 7.2f)
+                setModelAndMVP(modelMatrix)
+                if (isRed) setTint(0xFF2B2B, 1f) else setTint(0x2EFF5E, 1f)
+                wm.signalLampMesh.draw(aPos, aNormal, aColor, aMat)
+            }
+            setTint(0xFFFFFF, 0f)
+
+            // 5. Sky Airplane & Helicopter with SPINNING Rotor Blades
+            val planeA = sim.elapsedTime * 0.14f
             Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, sig.x + 1.2f, if (isRed) 6.55f else 5.45f, sig.z + 7.2f)
+            Matrix.translateM(modelMatrix, 0, cos(planeA) * 95f, 54f, sin(planeA) * 95f - 20f)
+            Matrix.rotateM(modelMatrix, 0, Math.toDegrees((-planeA).toDouble()).toFloat(), 0f, 1f, 0f)
+            Matrix.rotateM(modelMatrix, 0, 14f, 0f, 0f, 1f)
             setModelAndMVP(modelMatrix)
-            if (isRed) setTint(0xFF2B2B, 1f) else setTint(0x2EFF5E, 1f)
-            wm.signalLampMesh.draw(aPos, aNormal, aColor, aMat)
+            wm.airplaneMesh.draw(aPos, aNormal, aColor, aMat)
+
+            val heliA = -sim.elapsedTime * 0.24f + 1.6f
+            Matrix.setIdentityM(heliMatrix, 0)
+            Matrix.translateM(heliMatrix, 0, 45f + cos(heliA) * 48f, 34f + sin(sim.elapsedTime * 1.4f) * 1.6f, -35f + sin(heliA) * 48f)
+            Matrix.rotateM(heliMatrix, 0, Math.toDegrees((-heliA + PI).toDouble()).toFloat(), 0f, 1f, 0f)
+            setModelAndMVP(heliMatrix)
+            wm.helicopterMesh.draw(aPos, aNormal, aColor, aMat)
+
+            Matrix.setIdentityM(childMatrix, 0)
+            Matrix.translateM(childMatrix, 0, 0f, 1.12f, 0.2f)
+            Matrix.rotateM(childMatrix, 0, (sim.elapsedTime * 960f) % 360f, 0f, 1f, 0f)
+            Matrix.multiplyMM(modelMatrix, 0, heliMatrix, 0, childMatrix, 0)
+            setModelAndMVP(modelMatrix)
+            wm.heliRotorMesh.draw(aPos, aNormal, aColor, aMat)
         }
-        setTint(0xFFFFFF, 0f)
-
-        // 5. Sky Airplane & Helicopter with SPINNING Rotor Blades
-        val planeA = sim.elapsedTime * 0.14f
-        Matrix.setIdentityM(modelMatrix, 0)
-        Matrix.translateM(modelMatrix, 0, cos(planeA) * 95f, 54f, sin(planeA) * 95f - 20f)
-        Matrix.rotateM(modelMatrix, 0, Math.toDegrees((-planeA).toDouble()).toFloat(), 0f, 1f, 0f)
-        Matrix.rotateM(modelMatrix, 0, 14f, 0f, 0f, 1f)
-        setModelAndMVP(modelMatrix)
-        wm.airplaneMesh.draw(aPos, aNormal, aColor, aMat)
-
-        val heliA = -sim.elapsedTime * 0.24f + 1.6f
-        Matrix.setIdentityM(heliMatrix, 0)
-        Matrix.translateM(heliMatrix, 0, 45f + cos(heliA) * 48f, 34f + sin(sim.elapsedTime * 1.4f) * 1.6f, -35f + sin(heliA) * 48f)
-        Matrix.rotateM(heliMatrix, 0, Math.toDegrees((-heliA + PI).toDouble()).toFloat(), 0f, 1f, 0f)
-        setModelAndMVP(heliMatrix)
-        wm.helicopterMesh.draw(aPos, aNormal, aColor, aMat)
-
-        Matrix.setIdentityM(childMatrix, 0)
-        Matrix.translateM(childMatrix, 0, 0f, 1.12f, 0.2f)
-        Matrix.rotateM(childMatrix, 0, (sim.elapsedTime * 960f) % 360f, 0f, 1f, 0f)
-        Matrix.multiplyMM(modelMatrix, 0, heliMatrix, 0, childMatrix, 0)
-        setModelAndMVP(modelMatrix)
-        wm.heliRotorMesh.draw(aPos, aNormal, aColor, aMat)
 
         // 6. Collectible Coins & Active Mission Checkpoint
-        for (i in WorldData.COINS.indices) {
+        for (i in sim.map.coins.indices) {
             if (i in sim.collectedCoins) continue
-            val c = WorldData.COINS[i]
-            val cy = WorldData.getDriveHeight(c.x, c.z) + 1.25f + sin(sim.elapsedTime * 3.2f + i) * 0.25f
+            val c = sim.map.coins[i]
+            val cy = sim.map.driveHeight(c.x, c.z) + 1.25f + sin(sim.elapsedTime * 3.2f + i) * 0.25f
             Matrix.setIdentityM(modelMatrix, 0)
             Matrix.translateM(modelMatrix, 0, c.x, cy, c.z)
             Matrix.rotateM(modelMatrix, 0, (sim.elapsedTime * 110f + i * 30f) % 360f, 0f, 1f, 0f)
@@ -621,7 +625,7 @@ class GameRenderer(
         val m = sim.activeMission
         if (m != null && sim.checkpointIdx < m.checkpoints.size) {
             val cp = m.checkpoints[sim.checkpointIdx]
-            val cy = WorldData.getDriveHeight(cp.x, cp.z) + 0.1f + sin(sim.elapsedTime * 4f) * 0.25f
+            val cy = sim.map.driveHeight(cp.x, cp.z) + 0.1f + sin(sim.elapsedTime * 4f) * 0.25f
             Matrix.setIdentityM(modelMatrix, 0)
             Matrix.translateM(modelMatrix, 0, cp.x, cy, cp.z)
             Matrix.rotateM(modelMatrix, 0, sim.elapsedTime * 45f, 0f, 1f, 0f)
@@ -711,15 +715,15 @@ class GameRenderer(
         val saUV = ss.attr("aUV")
 
         fun stampShadow(x: Float, y: Float, z: Float, yawRad: Float, sx: Float, sz: Float) {
-            val gy = WorldData.getDriveHeight(x, z) + 0.08f
+            val gy = sim.map.driveHeight(x, z) + 0.08f
             val lift = (y - gy).coerceAtLeast(0f)
             if (lift > 6f) return
             val fx = sin(yawRad); val fz = cos(yawRad)
             val rx = cos(yawRad); val rz = -sin(yawRad)
-            val hF = WorldData.getDriveHeight(x + fx * 1.1f, z + fz * 1.1f)
-            val hB = WorldData.getDriveHeight(x - fx * 1.1f, z - fz * 1.1f)
-            val hR = WorldData.getDriveHeight(x + rx * 0.8f, z + rz * 0.8f)
-            val hL = WorldData.getDriveHeight(x - rx * 0.8f, z - rz * 0.8f)
+            val hF = sim.map.driveHeight(x + fx * 1.1f, z + fz * 1.1f)
+            val hB = sim.map.driveHeight(x - fx * 1.1f, z - fz * 1.1f)
+            val hR = sim.map.driveHeight(x + rx * 0.8f, z + rz * 0.8f)
+            val hL = sim.map.driveHeight(x - rx * 0.8f, z - rz * 0.8f)
             val pitchDeg = -Math.toDegrees(atan2((hF - hB).toDouble(), 2.2)).toFloat().coerceIn(-30f, 30f)
             val rollDeg = Math.toDegrees(atan2((hR - hL).toDouble(), 1.6)).toFloat().coerceIn(-25f, 25f)
 

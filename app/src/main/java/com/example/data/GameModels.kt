@@ -529,7 +529,8 @@ data class SaveData(
     val vehicleColors: Map<String, Int> = emptyMap(),
     val completedMissionIds: Set<String> = emptySet(),
     val totalDistanceKm: Float = 0f,
-    val settings: GameSettings = GameSettings()
+    val settings: GameSettings = GameSettings(),
+    val selectedMapId: String = "india_classic"
 )
 
 enum class AppScreen {
