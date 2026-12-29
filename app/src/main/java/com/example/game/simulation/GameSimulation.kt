@@ -16,6 +16,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -349,7 +350,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
             val rz = sin(v.yaw)
             playerX = v.x - rx * (v.spec.width * 0.8f + 1.0f)
             playerZ = v.z - rz * (v.spec.width * 0.8f + 1.0f)
-            playerY = map.driveHeight(playerX, playerZ)
+            playerY = map.driveHeight(playerX, playerZ, playerY)
             playerYaw = v.yaw
             playerVy = 0f
             v.speed *= 0.35f
@@ -594,15 +595,15 @@ class GameSimulation(var listener: SimEventListener? = null) {
         val nextZ = (v.z + fz * v.speed * dt).coerceIn(-map.halfSize + 8f, map.halfSize - 8f)
 
         val radius = spec.width * 0.55f + 0.35f
-        if (checkStaticCollision(nextX, nextZ, radius)) {
+        if (checkStaticCollision(nextX, nextZ, radius, v.y)) {
             if (speedAbs > 4f && crashCooldown <= 0f) {
                 v.health = (v.health - speedAbs * 0.45f).coerceAtLeast(10f)
                 listener?.onCrash((speedAbs / 28f).coerceIn(0.3f, 1f))
                 crashCooldown = 0.45f
             }
             // Glancing hit: slide along the wall. Head-on hit: small bounce back
-            val slideX = !checkStaticCollision(nextX, v.z, radius) && abs(fx) > 0.35f
-            val slideZ = !checkStaticCollision(v.x, nextZ, radius) && abs(fz) > 0.35f
+            val slideX = !checkStaticCollision(nextX, v.z, radius, v.y) && abs(fx) > 0.35f
+            val slideZ = !checkStaticCollision(v.x, nextZ, radius, v.y) && abs(fz) > 0.35f
             if (slideX) { v.x = nextX; v.speed *= (1f - dt * 2.5f) }
             else if (slideZ) { v.z = nextZ; v.speed *= (1f - dt * 2.5f) }
             else v.speed = -v.speed * 0.2f
@@ -617,7 +618,9 @@ class GameSimulation(var listener: SimEventListener? = null) {
             v.x += pushDir * 1.4f
         }
 
-        val groundH = map.driveHeight(v.x, v.z)
+        val groundH = map.driveHeight(v.x, v.z, v.y)
+        // Away from the original map there are no jump ramps, so tyres hold gentle descents
+        if (!map.isClassic && v.vy <= 0.2f && v.y - groundH in 0f..0.45f) v.y = groundH
         if (v.y > groundH + 0.12f || v.vy > 0.2f) {
             v.vy -= 19.5f * dt
             v.y += v.vy * dt
@@ -633,8 +636,13 @@ class GameSimulation(var listener: SimEventListener? = null) {
             val prevH = v.y
             v.y = groundH
             val climbRate = (groundH - prevH) / dt
-            if (climbRate > 3.2f && speedAbs > 10f) {
+            if (climbRate > 3.2f && speedAbs > 10f && map.isClassic) {
                 v.vy = climbRate.coerceAtMost(9.5f)
+            } else if (climbRate > 0f && !map.isClassic) {
+                // Climbing costs speed and descending adds it
+                v.speed -= (climbRate / speedAbs.coerceAtLeast(1f)).coerceAtMost(0.2f) * 6f * dt * sign(v.speed)
+            } else if (climbRate < 0f && !map.isClassic && speedAbs > 1f) {
+                v.speed += (-climbRate / speedAbs).coerceAtMost(0.2f) * 4f * dt * sign(v.speed)
             }
         }
 
@@ -646,8 +654,8 @@ class GameSimulation(var listener: SimEventListener? = null) {
         }
         v.roll += (targetRoll - v.roll) * (dt * 9f).coerceAtMost(1f)
 
-        val aheadH = map.driveHeight(v.x + fx * 1.6f, v.z + fz * 1.6f)
-        val behindH = map.driveHeight(v.x - fx * 1.6f, v.z - fz * 1.6f)
+        val aheadH = map.driveHeight(v.x + fx * 1.6f, v.z + fz * 1.6f, v.y)
+        val behindH = map.driveHeight(v.x - fx * 1.6f, v.z - fz * 1.6f, v.y)
         val slopePitch = -Math.toDegrees(atan2((aheadH - behindH).toDouble(), 3.2)).toFloat().coerceIn(-25f, 25f)
         val accelPitch = if (input.throttle && v.fuel > 0.1f) {
             if (isBike && input.nitro && speedAbs > 8f) -7.5f else -3.0f
@@ -729,7 +737,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
 
             val nx = (playerX + mx * moveSpeed * dt).coerceIn(-map.halfSize + 8f, map.halfSize - 8f)
             val nz = (playerZ + mz * moveSpeed * dt).coerceIn(-map.halfSize + 8f, map.halfSize - 8f)
-            if (!checkStaticCollision(nx, nz, 0.55f) && !map.isInDeepWater(nx, nz)) {
+            if (!checkStaticCollision(nx, nz, 0.55f, playerY) && !map.isInDeepWater(nx, nz)) {
                 playerX = nx; playerZ = nz
             }
             playerMoveSpeed = joyMag * moveSpeed
@@ -745,7 +753,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
         }
         input.jumpQueued = false
 
-        val groundH = map.driveHeight(playerX, playerZ)
+        val groundH = map.driveHeight(playerX, playerZ, playerY)
         playerVy -= 20f * dt
         playerY += playerVy * dt
         if (playerY <= groundH) {
@@ -1070,6 +1078,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
         camX += (targetX - camX) * smooth
         camY += (targetY - camY) * smooth
         camZ += (targetZ - camZ) * smooth
+        map.constrainCamera(camX, camY, camZ)?.let { camX = it[0]; camY = it[1]; camZ = it[2] }
         val minCamY = map.terrainHeight(camX, camZ) + if (cameraMode == CameraMode.COCKPIT) 0.9f else 1.4f
         if (camY < minCamY) camY = minCamY
         lookX += (lx - lookX) * smooth
@@ -1088,7 +1097,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
         lookZ = v.z + fz * 4f
     }
 
-    private fun checkStaticCollision(x: Float, z: Float, r: Float): Boolean = map.hitsStatic(x, z, r)
+    private fun checkStaticCollision(x: Float, z: Float, r: Float, y: Float): Boolean = map.hitsStatic(x, z, r, y)
 
     private fun lerpAngle(a: Float, b: Float, t: Float): Float {
         var diff = (b - a) % (2f * PI.toFloat())

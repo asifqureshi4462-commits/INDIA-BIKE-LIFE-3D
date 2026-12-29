@@ -16,8 +16,8 @@ class ChunkStreamer(val map: GameMap, val res: Int) {
         val buildings: GpuMesh,
         val water: GpuMesh,
         val res: Int,
-        val minY: Float,
-        val maxY: Float
+        /** min x, y, z then max x, y, z of everything in the chunk. */
+        val box: FloatArray
     ) {
         fun delete() {
             terrain.delete()
@@ -99,15 +99,11 @@ class ChunkStreamer(val map: GameMap, val res: Int) {
         done.poll()?.let { b ->   // one upload per frame to avoid GL stalls
             pending.remove(b.key)
             if (!closed) {
-                var lo = 0f
-                var hi = 0f
-                val data = b.chunk.terrain.data
-                if (data.isNotEmpty()) { lo = data[1]; hi = data[1] }
-                for (i in 1 until data.size step GpuMesh.FLOATS_PER_VERTEX) { lo = min(lo, data[i]); hi = max(hi, data[i]) }
                 val c = b.chunk
+                val box = bounds(b.key, c)
                 loaded.put(
                     b.key,
-                    Gpu(c.terrain.upload(), c.roads.upload(), c.trees.upload(), c.buildings.upload(), c.water.upload(), b.res, lo, hi + 5f)
+                    Gpu(c.terrain.upload(), c.roads.upload(), c.trees.upload(), c.buildings.upload(), c.water.upload(), b.res, box)
                 )?.delete()
                 cullCount = -1
             }
@@ -138,24 +134,35 @@ class ChunkStreamer(val map: GameMap, val res: Int) {
         if (!map.lodChunks) return loaded.values.toList()
         if (cullCount != loaded.size || abs(x - cullX) + abs(y - cullY) + abs(z - cullZ) > 4f) {
             hidden.clear()
-            for ((key, gpu) in loaded) if (dist(key, x, z) > 120f && behindRidge(key, gpu.maxY, x, y, z)) hidden.add(key)
+            for ((key, gpu) in loaded) if (dist(key, x, z) > 120f && behindRidge(key, gpu.box[4], x, y, z)) hidden.add(key)
             cullX = x; cullY = y; cullZ = z; cullCount = loaded.size
         }
-        return loaded.entries.filter { (key, g) -> key !in hidden && inView(vp, key, g.minY, g.maxY) }.map { it.value }
+        return loaded.entries.filter { (key, g) -> key !in hidden && inView(vp, g.box) }.map { it.value }
     }
 
-    internal fun inView(vp: FloatArray, key: Pair<Int, Int>, minY: Float, maxY: Float): Boolean {
-        val x0 = key.first * map.chunkSize
-        val z0 = key.second * map.chunkSize
+    /** Structures can reach past the chunk edge, so measure the real geometry. */
+    private fun bounds(key: Pair<Int, Int>, c: OuterWorld.Chunk): FloatArray {
+        val s = map.chunkSize
+        val box = floatArrayOf(key.first * s, Float.MAX_VALUE, key.second * s, (key.first + 1) * s, -Float.MAX_VALUE, (key.second + 1) * s)
+        for (mesh in listOf(c.terrain, c.roads, c.trees, c.buildings, c.water)) {
+            val d = mesh.data
+            for (i in d.indices step GpuMesh.FLOATS_PER_VERTEX) for (a in 0..2) {
+                box[a] = min(box[a], d[i + a]); box[a + 3] = max(box[a + 3], d[i + a])
+            }
+        }
+        return box
+    }
+
+    internal fun inView(vp: FloatArray, box: FloatArray): Boolean {
         for (axis in 0..2) for (sign in intArrayOf(1, -1)) {
             val a = vp[3] + sign * vp[axis]
             val b = vp[7] + sign * vp[4 + axis]
             val c = vp[11] + sign * vp[8 + axis]
             val d = vp[15] + sign * vp[12 + axis]
             // Corner of the box furthest along the plane normal
-            val px = if (a > 0) x0 + map.chunkSize else x0
-            val py = if (b > 0) maxY else minY
-            val pz = if (c > 0) z0 + map.chunkSize else z0
+            val px = if (a > 0) box[3] else box[0]
+            val py = if (b > 0) box[4] else box[1]
+            val pz = if (c > 0) box[5] else box[2]
             if (a * px + b * py + c * pz + d < 0f) return false
         }
         return true

@@ -521,7 +521,7 @@ class GameRenderer(
         GLES20.glUniform2f(uTexScroll, 0f, 0f)
 
         val activeVeh = sim.worldVehicles.getOrNull(sim.activeVehicleIndex)
-        val hlOn = !isGarage && sim.inVehicle && activeVeh != null && (sim.headlightsToggle || nightFactor > 0.45f)
+        val hlOn = !isGarage && sim.inVehicle && activeVeh != null && (sim.headlightsToggle || nightFactor > 0.45f || sim.map.isInTunnel(activeVeh.x, activeVeh.z))
         GLES20.glUniform1f(uHeadlightOn, if (hlOn) 1f else 0f)
         if (hlOn && activeVeh != null) {
             val fx = sin(activeVeh.yaw); val fz = cos(activeVeh.yaw)

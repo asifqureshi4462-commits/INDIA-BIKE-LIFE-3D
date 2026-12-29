@@ -33,6 +33,12 @@ interface GameMap {
 
     fun terrainHeight(x: Float, z: Float): Float
     fun driveHeight(x: Float, z: Float): Float = terrainHeight(x, z)
+    /** Height under a body that is currently at [y]; lets roads pass over and under terrain. */
+    fun driveHeight(x: Float, z: Float, y: Float): Float = driveHeight(x, z)
+    fun hitsStatic(x: Float, z: Float, r: Float, y: Float): Boolean = hitsStatic(x, z, r)
+    fun isInTunnel(x: Float, z: Float): Boolean = false
+    /** Adjusted camera position inside enclosed places, or null. */
+    fun constrainCamera(x: Float, y: Float, z: Float): FloatArray? = null
     fun isInDeepWater(x: Float, z: Float): Boolean = false
     /** X direction that pushes a vehicle out of deep water. */
     fun waterPushDir(x: Float): Float = 1f

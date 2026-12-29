@@ -6,15 +6,14 @@ import com.example.game.world.*
 import kotlin.math.*
 
 /**
- * Jammu & Kashmir-inspired map. Stage 2A: mountains, valleys, rivers, lakes, a waterfall and rocks.
- * Road design (2B), vegetation and buildings (2C) and traffic (2D) come later.
+ * Jammu & Kashmir-inspired map. Stage 2A terrain and Stage 2B roads, bridges and tunnels.
+ * Vegetation and buildings (2C) and traffic (2D) come later.
  */
 object JammuKashmirMap : GameMap {
     override val id = "jammu_kashmir"
     override val title = "Jammu & Kashmir"
     override val halfSize = 3000f
     override val chunkSize = 200f
-    private const val ROAD = 6.5f
     private const val REGION_RADIUS = 450f
 
     private class Region(val name: String, val x: Float, val z: Float, val ground: Int, val mapColor: Int)
@@ -28,7 +27,7 @@ object JammuKashmirMap : GameMap {
     private val pahalgam = Region("Pahalgam", 1000f, -100f, 0x4F8C45, 0x4FC3F7)
     private val regions = listOf(jammu, patnitop, banihal, srinagar, gulmarg, sonamarg, pahalgam)
 
-    override val routes: List<List<WorldWaypoint>> = JkTerrain.routes
+    override val routes: List<List<WorldWaypoint>> get() = JkRoads.polylines
     override val waterways: List<List<WorldWaypoint>> = JkTerrain.rivers + JkTerrain.lakes.map { l ->
         List(13) { val t = it * 2 * PI.toFloat() / 12; WorldWaypoint(l.x + cos(t) * l.rx, l.z + sin(t) * l.rz) }
     }
@@ -36,8 +35,8 @@ object JammuKashmirMap : GameMap {
 
     override val spawnX = 0f
     override val spawnZ = 2400f
-    /** Heading along the first road segment (towards Patnitop). */
-    override val spawnYawDeg = Math.toDegrees(atan2(80.0, -400.0)).toFloat()
+    /** Heading along the highway towards Patnitop. */
+    override val spawnYawDeg = Math.toDegrees(atan2(40.0, -200.0)).toFloat()
 
     override val landmarks: List<MapLandmark> = regions.map { r ->
         val p = nearestRoadPoint(r.x, r.z)
@@ -45,24 +44,49 @@ object JammuKashmirMap : GameMap {
     }
 
     override fun nearestRoadPoint(x: Float, z: Float): RoadRespawnPoint {
-        var best = Float.MAX_VALUE
-        var out = RoadRespawnPoint(0f, 2400f, 180f)
-        for (route in routes) for (i in 0 until route.size - 1) {
-            val a = route[i]; val b = route[i + 1]
-            val dx = b.x - a.x; val dz = b.z - a.z
-            val t = (((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz)).coerceIn(0f, 1f)
-            val px = a.x + dx * t; val pz = a.z + dz * t
-            val d = (x - px) * (x - px) + (z - pz) * (z - pz)
-            if (d < best) {
-                best = d
-                out = RoadRespawnPoint(px, pz, Math.toDegrees(atan2(dx, dz).toDouble()).toFloat())
+        val s = JkRoads.segments.minByOrNull { (it.mx - x) * (it.mx - x) + (it.mz - z) * (it.mz - z) }!!
+        return RoadRespawnPoint(s.mx, s.mz, Math.toDegrees(atan2(s.ux, s.uz).toDouble()).toFloat())
+    }
+
+    override fun driveHeight(x: Float, z: Float) = driveHeight(x, z, Float.MAX_VALUE)
+
+    override fun driveHeight(x: Float, z: Float, y: Float): Float {
+        val deck = JkRoads.near(x, z, only = JkRoads.Kind.BRIDGE)
+        if (deck != null && deck.dist < deck.seg.half + 0.6f && y >= deck.y - 3f) return max(deck.y, terrainHeight(x, z))
+        return terrainHeight(x, z)
+    }
+
+    override fun hitsStatic(x: Float, z: Float, r: Float) = hitsStatic(x, z, r, Float.MAX_VALUE)
+
+    override fun hitsStatic(x: Float, z: Float, r: Float, y: Float): Boolean {
+        val hit = JkRoads.near(x, z)
+        if (hit != null) {
+            val lat = abs(hit.lateral)
+            val seg = hit.seg
+            when (seg.kind) {
+                JkRoads.Kind.BRIDGE -> if (hit.dist < seg.half + 3f && y >= hit.y - 3f) return lat > seg.half - r * 0.4f
+                JkRoads.Kind.TUNNEL -> if (hit.dist < 56f) return lat > JkStructures.boreHalf(seg) - r * 0.6f
+                JkRoads.Kind.GROUND -> if (seg.rail != 0 && hit.lateral * seg.rail > seg.half + 1.1f &&
+                    hit.lateral * seg.rail < seg.half + 2.4f) return true
             }
         }
-        return out
+        return JkTerrain.blocks(x, z, r)
+    }
+
+    override fun isInTunnel(x: Float, z: Float): Boolean {
+        val hit = JkRoads.near(x, z) ?: return false
+        return hit.seg.kind == JkRoads.Kind.TUNNEL && hit.dist < JkStructures.boreHalf(hit.seg)
+    }
+
+    override fun constrainCamera(x: Float, y: Float, z: Float): FloatArray? {
+        val hit = JkRoads.near(x, z) ?: return null
+        if (hit.seg.kind != JkRoads.Kind.TUNNEL || hit.dist > 56f) return null
+        val limit = JkStructures.boreHalf(hit.seg) - 1f
+        val shift = hit.lateral.coerceIn(-limit, limit) - hit.lateral
+        return floatArrayOf(x - hit.seg.uz * shift, y.coerceIn(hit.y + 1.2f, hit.y + 5.4f), z + hit.seg.ux * shift)
     }
 
     override fun terrainHeight(x: Float, z: Float) = JkTerrain.height(x, z)
-    override fun hitsStatic(x: Float, z: Float, r: Float) = JkTerrain.blocks(x, z, r)
 
     override fun zoneName(x: Float, z: Float): String =
         regions.firstOrNull { hypot(x - it.x, z - it.z) < REGION_RADIUS }?.name ?: "Mountain Highway"
@@ -106,7 +130,8 @@ object JammuKashmirMap : GameMap {
         return Array((res + 1) * (res + 1)) {
             val x = ox + (it / (res + 1)) * step; val z = oz + (it % (res + 1)) * step
             // The mesh sits slightly low beside roads so that it can never show through the asphalt
-            val bed = if (JkTerrain.road(x, z)[0] < JkTerrain.FLAT_RADIUS) 0.16f else 0f
+            val road = JkRoads.near(x, z)
+            val bed = if (road != null && road.dist < road.seg.half + 26f) 0.55f else 0f
             floatArrayOf(x, terrainHeight(x, z) - bed - sink, z)
         }
     }
@@ -178,27 +203,46 @@ object JammuKashmirMap : GameMap {
                 if (r[0] < ox || r[0] >= ox + chunkSize || r[1] < oz || r[1] >= oz + chunkSize) continue
                 rocks.rock(r[0], r[1], r[2], i * 1000 + k)
             }
-        for (route in routes) for (s in 0 until route.size - 1) {
-            val a = route[s]; val b = route[s + 1]
-            val len = hypot(b.x - a.x, b.z - a.z)
-            val n = ceil(len / 8f).toInt()
-            val ux = (b.x - a.x) / len; val uz = (b.z - a.z) / len
-            for (i in 0 until n) {
-                val s0 = len * i / n; val s1 = len * (i + 1) / n
-                val mx = a.x + ux * (s0 + s1) / 2; val mz = a.z + uz * (s0 + s1) / 2
-                if (mx < ox || mx >= ox + chunkSize || mz < oz || mz >= oz + chunkSize) continue
-                fun ribbon(left: Float, right: Float, lift: Float, hex: Int) {
-                    fun at(d: Float, w: Float): FloatArray {
-                        val x = a.x + ux * d - uz * w; val z = a.z + uz * d + ux * w
-                        return floatArrayOf(x, terrainHeight(x, z) + lift, z)
-                    }
-                    roads.quad(at(s0, left), at(s1, left), at(s1, right), at(s0, right), hex)
-                }
-                ribbon(-ROAD, ROAD, 0.16f, 0x353B46)
-                if (i % 2 == 0) ribbon(-0.16f, 0.16f, 0.2f, 0xEDF0E6)
-                ribbon(-ROAD + 0.25f, -ROAD + 0.45f, 0.2f, 0xE6B325)
-                ribbon(ROAD - 0.45f, ROAD - 0.25f, 0.2f, 0xE6B325)
+        fun inChunk(x: Float, z: Float) = x >= ox && x < ox + chunkSize && z >= oz && z < oz + chunkSize
+        for (road in JkRoads.roads) for ((i, s) in road.segments.withIndex()) {
+            if (!inChunk(s.mx, s.mz)) continue
+            val n = JkStructures.normals(s)
+            fun ribbon(left: Float, right: Float, lift: Float, hex: Int) {
+                fun a(w: Float) = floatArrayOf(s.a[0] + n[0] * w, s.a[1] + lift, s.a[2] + n[1] * w)
+                fun b(w: Float) = floatArrayOf(s.b[0] + n[2] * w, s.b[1] + lift, s.b[2] + n[3] * w)
+                roads.quad(a(left), b(left), b(right), a(right), hex)
             }
+            val half = s.half
+            // Small height steps between road classes stop the surfaces fighting at junctions
+            val lift = 0.14f + half * 0.004f
+            if (s.kind == JkRoads.Kind.GROUND) for (edge in floatArrayOf(-1f, 1f)) {
+                // Gravel verge slopes down to the ground, which sits a little below the asphalt
+                fun a(w: Float, dy: Float) = floatArrayOf(s.a[0] + n[0] * edge * w, s.a[1] + dy, s.a[2] + n[1] * edge * w)
+                fun b(w: Float, dy: Float) = floatArrayOf(s.b[0] + n[2] * edge * w, s.b[1] + dy, s.b[2] + n[3] * edge * w)
+                terrain.quad(a(half, lift), b(half, lift), b(half + 2f, -0.62f), a(half + 2f, -0.62f), 0x8A8170)
+            }
+            ribbon(-half, half, lift, if (half < 4f) 0x4A4A4C else 0x353B46)
+            if (half >= 4f) {
+                if (i % 3 != 2) ribbon(-0.16f, 0.16f, lift + 0.03f, 0xEDF0E6)
+                ribbon(-half + 0.25f, -half + 0.45f, lift + 0.03f, 0xE6B325)
+                ribbon(half - 0.45f, half - 0.25f, lift + 0.03f, 0xE6B325)
+            }
+            when (s.kind) {
+                JkRoads.Kind.BRIDGE -> JkStructures.bridge(rocks, s, i)
+                JkRoads.Kind.TUNNEL -> JkStructures.tunnel(rocks, terrain, s, i) { a, b, c -> ground(a, b, c) }
+                JkRoads.Kind.GROUND -> JkStructures.rail(rocks, s)
+            }
+            JkStructures.bendSign(rocks, s, i)
+            val town = hypot(s.mx - jammu.x, s.mz - jammu.z) < 350f || hypot(s.mx - srinagar.x, s.mz - srinagar.z) < 300f
+            if (town && i % 9 == 4 && s.kind == JkRoads.Kind.GROUND) JkStructures.lamp(rocks, s)
+        }
+        for (region in regions) {
+            // Stand the board beside the road a short way from the fast-travel point
+            val s = JkRoads.segments.filter { it.kind == JkRoads.Kind.GROUND }
+                .minByOrNull { abs(hypot(it.mx - region.x, it.mz - region.z) - 45f) }!!
+            val w = s.half + 4.5f
+            val x = s.mx - s.uz * w; val z = s.mz + s.ux * w
+            if (inChunk(x, z)) JkStructures.nameSign(rocks, region.name.substringBefore(' '), x, (s.a[1] + s.b[1]) / 2, z, s.ux, s.uz)
         }
         val empty = MeshBuilder()
         return OuterWorld.Chunk(terrain.buildCpu(), roads.buildCpu(), rocks.buildCpu(), empty.buildCpu(), water.buildCpu())

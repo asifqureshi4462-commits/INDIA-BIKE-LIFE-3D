@@ -49,3 +49,20 @@ Offline previews rendered from the chunk meshes (not the game's renderer).
 NOT tested: APK build, on-device rendering, frame rate, memory.
 
 Not in 2A: trees, buildings, bridges, tunnels, hairpins, traffic.
+
+## Stage 2B report: roads and infrastructure
+Added: JkRoads.kt (8 roads, about 9.8 km, 3D splines, hairpins), JkStructures.kt (3 river bridges,
+2 tunnels, guard rails, bend boards, place-name boards, street lamps), ground cut and fill, road verges.
+Changed: GameMap and GameSimulation pass the body's height for bridge decks and tunnel walls; slopes
+affect speed on J&K; no jump launch on J&K; tunnel camera limit and automatic headlight; chunk culling
+uses real geometry bounds.
+
+DESKTOP-TESTED (JVM, game simulation code): every road driven end to end without a crash, bridge and
+tunnel side collision, grade (max 14.2%), ground below asphalt, rivers open at crossings, connectivity,
+chunk loading, triangle and draw-call budgets, original-map drive result unchanged.
+PREVIEW ONLY (own renderer): appearance of hairpins, bridge and tunnel.
+PHONE-TESTED: Stages 1 and 2A (by the owner). Nothing in 2B.
+NOT TESTED: APK build, shaders and lighting in tunnels, camera feel, frame rate, memory, load hitch
+when first switching to J&K.
+
+Simplifications: each tunnel runs through its own purpose-built hill; traffic signals come with 2D.

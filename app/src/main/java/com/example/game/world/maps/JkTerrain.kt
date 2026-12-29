@@ -10,28 +10,26 @@ internal object JkTerrain {
 
     private fun line(vararg p: Int) = List(p.size / 2) { WorldWaypoint(p[it * 2].toFloat(), p[it * 2 + 1].toFloat()) }
 
-    val routes = listOf(
-        line(0, 2400, 80, 2000, 300, 1500, 120, 1050, -150, 600, -100, 50, -300, -500),
-        line(-300, -500, -900, -620, -1600, -900),
-        line(-300, -500, 150, -950, 800, -1600),
-        line(-300, -500, 350, -300, 1000, -100),
-    )
-    /** Road altitude at each route point (metres). Shared junctions use the same value. */
-    private val altitudes = listOf(
-        floatArrayOf(0f, 12f, 60f, 38f, 42f, 34f, 30f),
-        floatArrayOf(30f, 45f, 72f),
-        floatArrayOf(30f, 52f, 82f),
-        floatArrayOf(30f, 34f, 46f),
-    )
+    /** [drop] is how far the water lies below the valley floor; [bank] is the width of each side slope. */
+    class River(val points: List<WorldWaypoint>, val drop: Float, val bank: Float) {
+        fun dist(x: Float, z: Float): Float {
+            var best = Float.MAX_VALUE
+            for (i in 0 until points.size - 1) best = min(best, segDist(x, z, points[i], points[i + 1])[0])
+            return best
+        }
+    }
 
-    val rivers = listOf(
-        line(-420, 1150, -330, 850, -330, 600, -260, 300, -240, 50, -420, -300, -650, -420, -1000, -500, -1500, -650, -2100, -750),
-        line(200, -800, 500, -1100, 950, -1500, 1100, -1900),
-        line(250, -200, 600, -90, 950, 20, 1350, 90),
+    val riverList = listOf(
+        River(line(-420, 1150, -330, 850, -330, 600, -260, 300, -240, 50, -420, -300, -650, -420, -1000, -500, -1500, -650, -2100, -750), 2.5f, 56f),
+        River(line(200, -800, 500, -1100, 950, -1500, 1100, -1900), 2.5f, 56f),
+        River(line(480, -480, 560, -300, 590, -200, 680, -40, 820, 50, 1000, 95, 1350, 150), 4f, 20f),
+        River(line(-700, 2230, -200, 2195, 60, 2200, 400, 2175, 800, 2250), 8f, 20f),
+        River(line(450, 700, 180, 810, 20, 850, -150, 880, -230, 870), 24f, 26f),
     )
+    val rivers = riverList.map { it.points }
 
     class Lake(val x: Float, val z: Float, val rx: Float, val rz: Float) {
-        val level by lazy { road(x, z)[1] - 2.5f }
+        val level by lazy { JkRoads.field(x, z)[1] - 2.5f }
         /** Below 1 inside the shore. */
         fun radial(px: Float, pz: Float) = hypot((px - x) / rx, (pz - z) / rz)
     }
@@ -42,31 +40,14 @@ internal object JkTerrain {
 
     fun smooth(t: Float) = t.coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
 
-    private fun segDist(x: Float, z: Float, a: WorldWaypoint, b: WorldWaypoint): FloatArray {
+    fun segDist(x: Float, z: Float, a: WorldWaypoint, b: WorldWaypoint): FloatArray {
         val dx = b.x - a.x; val dz = b.z - a.z
         val t = (((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz)).coerceIn(0f, 1f)
         val ex = x - a.x - dx * t; val ez = z - a.z - dz * t
         return floatArrayOf(sqrt(ex * ex + ez * ez), t)
     }
 
-    /** [distance to nearest road, valley floor altitude]. The altitude equals the road height on roads. */
-    fun road(x: Float, z: Float): FloatArray {
-        var best = Float.MAX_VALUE; var sum = 0.0; var weight = 0.0
-        for ((r, route) in routes.withIndex()) for (i in 0 until route.size - 1) {
-            val (d, t) = segDist(x, z, route[i], route[i + 1])
-            val y = altitudes[r][i] + (altitudes[r][i + 1] - altitudes[r][i]) * t
-            val q = (d * d + 4.0); val w = 1.0 / (q * q)
-            sum += y * w; weight += w
-            best = min(best, d)
-        }
-        return floatArrayOf(best, (sum / weight).toFloat())
-    }
-
-    fun riverDist(x: Float, z: Float): Float {
-        var best = Float.MAX_VALUE
-        for (river in rivers) for (i in 0 until river.size - 1) best = min(best, segDist(x, z, river[i], river[i + 1])[0])
-        return best
-    }
+    fun riverDist(x: Float, z: Float) = riverList.minOf { it.dist(x, z) }
 
     fun hash(a: Int, b: Int, s: Int): Float {
         var n = a * 374761393 + b * 668265263 + s * 1442695041
@@ -93,7 +74,8 @@ internal object JkTerrain {
     }
 
     fun height(x: Float, z: Float): Float {
-        val (d, base) = road(x, z)
+        val field = JkRoads.field(x, z)
+        val d = field[0]; val base = field[1]
         var h = base
         if (d > FLAT_RADIUS) {
             val valley = (1f - 0.85f * smooth((750f - hypot(x + 300f, z + 500f)) / 400f)) *
@@ -110,10 +92,14 @@ internal object JkTerrain {
                 h += rise
             }
         }
-        val rd = riverDist(x, z)
-        if (rd < RIVER_HALF_W + 60f) {
-            h = if (rd <= RIVER_HALF_W + 4f) base - 0.6f - 4.6f * smooth((RIVER_HALF_W + 4f - rd) / 9f)
-            else base - 0.6f + (h - base + 0.6f) * smooth((rd - RIVER_HALF_W - 4f) / 56f)
+        var wet = false
+        for (river in riverList) {
+            val rd = river.dist(x, z)
+            val edge = RIVER_HALF_W + 4f
+            if (rd >= edge + river.bank) continue
+            val bed = base - river.drop - 2.1f
+            h = bed + (h - bed) * smooth((rd - edge) / river.bank)
+            if (rd < edge + 1f) wet = true
         }
         for (lake in lakes) {
             val q = lake.radial(x, z)
@@ -128,13 +114,26 @@ internal object JkTerrain {
             val fade = smooth((130f - abs(x - FALL_X)) / 70f) * smooth((260f - u) / 110f)
             h = max(h, h + (pool.level + 58f - h) * smooth(u / 26f) * fade)
         }
+        // Cut or fill to the road. Bridges are left alone so that the valley stays open below them.
+        if (!wet) {
+            val hit = JkRoads.near(x, z, ground = true)
+            if (hit != null) {
+                val flat = hit.seg.half + 18f
+                h = hit.blendY + (h - hit.blendY) * smooth((hit.dist - flat) / 26f)
+            }
+        }
+        // Under and beside bridges the ground may be lower than the deck but never higher
+        // Only where the bridge is the closest road, so that the climbing road beyond it is not cut
+        val deck = JkRoads.near(x, z)
+        if (deck != null && deck.seg.kind == JkRoads.Kind.BRIDGE && deck.dist < deck.seg.half + 30f) h = min(h, deck.y - 0.15f)
         return h
     }
 
     /** Water surface height at (x, z) if there is a river or lake here. [margin] widens the area. */
     fun waterLevel(x: Float, z: Float, margin: Float = 0f): Float? {
         for (lake in lakes) if (lake.radial(x, z) <= 1f + margin / lake.rz) return lake.level
-        return if (riverDist(x, z) <= RIVER_HALF_W + 4f + margin) road(x, z)[1] - 2.5f else null
+        for (river in riverList) if (river.dist(x, z) <= RIVER_HALF_W + 4f + margin) return JkRoads.field(x, z)[1] - river.drop
+        return null
     }
 
     /** Path of the falling water from the cliff top down into the pool. */
@@ -149,9 +148,9 @@ internal object JkTerrain {
         if (hash(i, k, 21) > 0.3f) return null
         val x = (i + 0.1f + 0.8f * hash(i, k, 22)) * ROCK_CELL
         val z = (k + 0.1f + 0.8f * hash(i, k, 23)) * ROCK_CELL
-        val (d, base) = road(x, z)
-        if (d < 24f || waterLevel(x, z, 4f) != null) return null
-        if (height(x, z) - base < 4f && hash(i, k, 24) > 0.2f) return null
+        val field = JkRoads.field(x, z)
+        if (JkRoads.near(x, z)?.let { it.dist < 24f } == true || waterLevel(x, z, 4f) != null) return null
+        if (height(x, z) - field[1] < 4f && hash(i, k, 24) > 0.2f) return null
         val s = hash(i, k, 25)
         return floatArrayOf(x, z, 0.7f + 3.3f * s * s)
     }
@@ -160,7 +159,7 @@ internal object JkTerrain {
         val h = height(x, z)
         val level = waterLevel(x, z)
         if (level != null && h < level - 0.5f) return true
-        if (road(x, z)[0] > FLAT_RADIUS) {
+        if (JkRoads.near(x, z)?.let { it.dist < it.seg.half + 8f } != true) {
             val gx = (height(x + 1.5f, z) - height(x - 1.5f, z)) / 3f
             val gz = (height(x, z + 1.5f) - height(x, z - 1.5f)) / 3f
             if (gx * gx + gz * gz > 0.72f) return true     // steeper than about 40 degrees
