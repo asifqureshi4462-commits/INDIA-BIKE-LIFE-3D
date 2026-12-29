@@ -59,6 +59,7 @@ object JammuKashmirMap : GameMap {
     override fun hitsStatic(x: Float, z: Float, r: Float) = hitsStatic(x, z, r, Float.MAX_VALUE)
 
     override fun hitsStatic(x: Float, z: Float, r: Float, y: Float): Boolean {
+        if (JkBuildings.hits(x, z, r)) return true
         val hit = JkRoads.near(x, z)
         if (hit != null) {
             val lat = abs(hit.lateral)
@@ -244,6 +245,7 @@ object JammuKashmirMap : GameMap {
             val x = s.mx - s.uz * w; val z = s.mz + s.ux * w
             if (inChunk(x, z)) JkStructures.nameSign(rocks, region.name.substringBefore(' '), x, (s.a[1] + s.b[1]) / 2, z, s.ux, s.uz)
         }
+        for (place in JkBuildings.places) if (inChunk(place.x, place.z)) JkBuildings.mesh(rocks, place)
         val empty = MeshBuilder()
         return OuterWorld.Chunk(terrain.buildCpu(), roads.buildCpu(), rocks.buildCpu(), empty.buildCpu(), water.buildCpu())
     }

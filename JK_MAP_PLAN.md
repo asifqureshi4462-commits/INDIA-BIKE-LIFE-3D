@@ -66,3 +66,10 @@ NOT TESTED: APK build, shaders and lighting in tunnels, camera feel, frame rate,
 when first switching to J&K.
 
 Simplifications: each tunnel runs through its own purpose-built hill; traffic signals come with 2D.
+
+## Added after 2B: owner-supplied buildings
+Three blocks from "Residential Buildings Set" (OBJ), converted to app/src/main/resources/jk/res1-3.bin
+with shading baked into vertex colours: 14 placements in Jammu and Srinagar, solid collision.
+New code: JkBuildings.kt. Desktop-tested only. Flyover and street files are not used.
+LICENCE TO CONFIRM before release: no licence file was included. A CGTrader listing of this name is
+marked Royalty Free; keep proof of where the files came from.
