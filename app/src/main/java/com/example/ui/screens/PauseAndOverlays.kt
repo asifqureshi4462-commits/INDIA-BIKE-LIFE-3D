@@ -252,6 +252,9 @@ fun FullMapOverlay(
                             }
                         }
                     } else {
+                        for (water in map.waterways) for (n in 0 until water.size - 1) {
+                            drawLine(Color(0xFF199AD4), toPt(water[n].x, water[n].z), toPt(water[n + 1].x, water[n + 1].z), 3f)
+                        }
                         for (route in map.routes) for (n in 0 until route.size - 1) {
                             drawLine(Color(0xFF8B99AC), toPt(route[n].x, route[n].z), toPt(route[n + 1].x, route[n + 1].z), 4f)
                         }

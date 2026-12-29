@@ -711,6 +711,9 @@ fun MiniMapWidget(
                     drawLine(roadColor, toScreen(cxT, -140f), toScreen(cxT, 140f), strokeWidth = 3f)
                 }
             } else {
+                for (water in map.waterways) for (n in 0 until water.size - 1) {
+                    drawLine(Color(0xFF199AD4), toScreen(water[n].x, water[n].z), toScreen(water[n + 1].x, water[n + 1].z), 3f)
+                }
                 for (route in map.routes) for (n in 0 until route.size - 1) {
                     drawLine(Color(0xFF7B8797), toScreen(route[n].x, route[n].z), toScreen(route[n + 1].x, route[n + 1].z), strokeWidth = 4f)
                 }

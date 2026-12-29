@@ -34,3 +34,18 @@
 5. Traffic, NPCs, fuel, garages, missions and per-map saved position.
 6. Weather and lighting: rain, snow, fog per region, wet and snow grip.
 7. Profiling on a real phone: frame time, memory, chunk load hitches.
+
+## Stage 2A report: terrain
+Added: JkTerrain.kt (height field, ridged mountains, rock terraces, snow line, three rivers, three lakes,
+plunge pool and waterfall, boulders); chunk meshes with skirts and two detail levels; whole-map skyline
+mesh; view and behind-ridge culling; rivers and lakes on the minimap and world map.
+
+Behaviour: deep water, slopes above about 40 degrees and large boulders block movement.
+Roads keep their Stage 1 layout and now follow the valley floor (steepest grade 8.8%).
+
+Tested on a desktop JVM: road collision and mesh clipping, grades, water clear of roads, fast travel,
+chunk loading, triangle and draw-call budgets, map switching, missions, original-world drive result.
+Offline previews rendered from the chunk meshes (not the game's renderer).
+NOT tested: APK build, on-device rendering, frame rate, memory.
+
+Not in 2A: trees, buildings, bridges, tunnels, hairpins, traffic.

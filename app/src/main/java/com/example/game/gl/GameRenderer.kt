@@ -97,6 +97,8 @@ class GameRenderer(
     private var aPos = -1; private var aNormal = -1; private var aColor = -1; private var aMat = -1
 
     private var lastTimeNs = 0L
+    private val farProj = FloatArray(16)
+    private val farVp = FloatArray(16)
     private var viewportW = 1280
     private var viewportH = 720
     private var readyFired = false
@@ -539,28 +541,44 @@ class GameRenderer(
         val streamer = chunks ?: ChunkStreamer(map, desiredChunkRes).also { chunks = it }
         streamer.update(camX, camZ, quality.drawDistance + 100f)
 
+        // Distant mountains: separate far plane and thinner haze, then start depth afresh
+        val fogScale = if (map.lodChunks) 0.45f else 1f
+        streamer.farMesh?.let { far ->
+            Matrix.perspectiveM(farProj, 0, 56f + speedFov, aspect, 5f, 6000f)
+            Matrix.multiplyMM(farVp, 0, farProj, 0, viewMatrix, 0)
+            GLES20.glUniformMatrix4fv(uMVP, 1, false, farVp, 0)
+            GLES20.glUniform1f(uFogDensity, 0.0009f)
+            GLES20.glDisable(GLES20.GL_CULL_FACE)
+            bindNoTex(tx.whiteTex)
+            far.draw(aPos, aNormal, aColor, aMat)
+            GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
+            setModelAndMVP(modelMatrix)
+        }
+        GLES20.glUniform1f(uFogDensity, quality.fogDensity * fogScale)
+        val drawn = streamer.visible(vpMatrix, camX, camY, camZ)
+
         GLES20.glDisable(GLES20.GL_CULL_FACE)
         bindTex(tx.terrainTex, 0.085f)
         if (map.isClassic) wm.terrainMesh.draw(aPos, aNormal, aColor, aMat)
-        streamer.loaded.values.forEach { it.terrain.draw(aPos, aNormal, aColor, aMat) }
+        drawn.forEach { it.terrain.draw(aPos, aNormal, aColor, aMat) }
 
         bindTex(tx.asphaltTex, 0.16f)
         if (map.isClassic) wm.roadsMesh.draw(aPos, aNormal, aColor, aMat)
-        streamer.loaded.values.forEach { it.roads.draw(aPos, aNormal, aColor, aMat) }
+        drawn.forEach { it.roads.draw(aPos, aNormal, aColor, aMat) }
 
         bindTex(tx.waterTex, 0.06f, 0f, sim.elapsedTime * 0.08f)
         if (map.isClassic) wm.waterMesh.draw(aPos, aNormal, aColor, aMat)
-        streamer.loaded.values.forEach { it.water.draw(aPos, aNormal, aColor, aMat) }
+        drawn.forEach { it.water.draw(aPos, aNormal, aColor, aMat) }
 
         GLES20.glUniform2f(uTexScroll, 0f, 0f)
         bindNoTex(tx.whiteTex)
         if (map.isClassic) wm.foliageMesh.draw(aPos, aNormal, aColor, aMat)
-        streamer.loaded.values.forEach { it.trees.draw(aPos, aNormal, aColor, aMat) }
+        drawn.forEach { it.trees.draw(aPos, aNormal, aColor, aMat) }
         GLES20.glEnable(GLES20.GL_CULL_FACE)
 
         bindTex(tx.villageWallTex, 0.16f)
         if (map.isClassic) wm.villageMesh.draw(aPos, aNormal, aColor, aMat)
-        streamer.loaded.values.forEach { it.buildings.draw(aPos, aNormal, aColor, aMat) }
+        drawn.forEach { it.buildings.draw(aPos, aNormal, aColor, aMat) }
 
         // Hand-built landmarks, signals and aircraft belong to the original map only.
         if (map.isClassic) {

@@ -1,5 +1,6 @@
 package com.example.game.world.maps
 
+import com.example.game.gl.CpuMeshData
 import com.example.game.world.*
 
 /** Everything the simulation, renderer and map screens need from a world. Add new maps to [Maps.ALL]. */
@@ -22,6 +23,13 @@ interface GameMap {
     val signals: List<TrafficSignal> get() = emptyList()
     /** Road polylines drawn on the minimap and world map. */
     val routes: List<List<WorldWaypoint>> get() = emptyList()
+
+    /** River and lake outlines drawn on the minimap and world map. */
+    val waterways: List<List<WorldWaypoint>> get() = emptyList()
+    /** True if distant chunks may use a coarser mesh and hidden chunks may be skipped. */
+    val lodChunks: Boolean get() = false
+    /** Coarse mesh of the whole map for the skyline, or null. Worker thread only. */
+    fun buildFarTerrain(): CpuMeshData? = null
 
     fun terrainHeight(x: Float, z: Float): Float
     fun driveHeight(x: Float, z: Float): Float = terrainHeight(x, z)
