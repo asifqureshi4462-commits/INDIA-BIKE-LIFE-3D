@@ -99,6 +99,8 @@ class GameRenderer(
     private var lastTimeNs = 0L
     private val farProj = FloatArray(16)
     private val farVp = FloatArray(16)
+    private val actorMeshes = HashMap<String, GpuMesh?>()
+    private var actorMapId = ""
     private var viewportW = 1280
     private var viewportH = 720
     private var readyFired = false
@@ -106,6 +108,7 @@ class GameRenderer(
     @Volatile private var chunks: ChunkStreamer? = null
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        actorMeshes.clear()
         deleteGlResources()
         shadersReady = false
         glbUploaded = false
@@ -579,6 +582,25 @@ class GameRenderer(
         bindTex(tx.villageWallTex, 0.16f)
         if (map.isClassic) wm.villageMesh.draw(aPos, aNormal, aColor, aMat)
         drawn.forEach { it.buildings.draw(aPos, aNormal, aColor, aMat) }
+
+        // Moving models of the active map (trucks, wheels, people)
+        if (actorMapId != map.id) {
+            actorMeshes.values.forEach { it?.delete() }
+            actorMeshes.clear()
+            actorMapId = map.id
+        }
+        val actors = map.actors(camX, camZ)
+        if (actors.isNotEmpty()) {
+            bindNoTex(tx.whiteTex)
+            GLES20.glDisable(GLES20.GL_CULL_FACE)
+            for (actor in actors) {
+                val mesh = actorMeshes.getOrPut(actor.mesh) { map.actorMesh(actor.mesh)?.upload() } ?: continue
+                setModelAndMVP(actor.matrix)
+                mesh.draw(aPos, aNormal, aColor, aMat)
+            }
+            Matrix.setIdentityM(modelMatrix, 0)
+            setModelAndMVP(modelMatrix)
+        }
 
         // Hand-built landmarks, signals and aircraft belong to the original map only.
         if (map.isClassic) {

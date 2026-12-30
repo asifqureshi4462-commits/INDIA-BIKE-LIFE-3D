@@ -3,6 +3,9 @@ package com.example.game.world.maps
 import com.example.game.gl.CpuMeshData
 import com.example.game.world.*
 
+/** A moving model: its mesh name and column-major model matrix. */
+class Actor(val mesh: String, val matrix: FloatArray)
+
 /** Everything the simulation, renderer and map screens need from a world. Add new maps to [Maps.ALL]. */
 interface GameMap {
     val id: String
@@ -39,6 +42,10 @@ interface GameMap {
     fun isInTunnel(x: Float, z: Float): Boolean = false
     /** Adjusted camera position inside enclosed places, or null. */
     fun constrainCamera(x: Float, y: Float, z: Float): FloatArray? = null
+    /** Moving things. All three are called on the simulation (GL) thread. */
+    fun updateActors(dt: Float, playerX: Float, playerZ: Float) {}
+    fun actors(x: Float, z: Float): List<Actor> = emptyList()
+    fun actorMesh(name: String): CpuMeshData? = null
     fun isInDeepWater(x: Float, z: Float): Boolean = false
     /** X direction that pushes a vehicle out of deep water. */
     fun waterPushDir(x: Float): Float = 1f

@@ -461,6 +461,7 @@ class GameSimulation(var listener: SimEventListener? = null) {
     fun step(rawDt: Float) {
         while (true) (commands.poll() ?: break).invoke()
         val dt = rawDt.coerceIn(0.001f, 0.05f)
+        map.updateActors(dt, playerX, playerZ)
         elapsedTime += dt
         trafficSignalPhase = (trafficSignalPhase + dt) % 18f
         if (crashCooldown > 0f) crashCooldown -= dt

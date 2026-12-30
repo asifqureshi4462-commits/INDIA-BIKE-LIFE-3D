@@ -73,3 +73,15 @@ with shading baked into vertex colours: 14 placements in Jammu and Srinagar, sol
 New code: JkBuildings.kt. Desktop-tested only. Flyover and street files are not used.
 LICENCE TO CONFIRM before release: no licence file was included. A CGTrader listing of this name is
 marked Royalty Free; keep proof of where the files came from.
+
+## Added: owner-supplied truck, street lamp and walking character (J&K only)
+7 moving trucks (left-hand traffic, spinning wheels, stop for the player, solid), 15 walking people
+(8 baked animation frames), the lamp model in Jammu and Srinagar. JkAssets.kt, JkLife.kt; the renderer
+draws a map's moving models. Source models reduced for mobile. The T-junction tile is not used.
+Desktop-tested only; previews are from an offline renderer. NOT tested: APK, phone, frame rate.
+Simple behaviour: trucks do not use signals or junction turns; people pass through each other.
+
+Licences to confirm before release:
+- Character: Renderpeople free model. Their terms allow video games but not making the 3D data
+  extractable or downloadable as files. Keep the repository private; never commit the originals.
+- Truck, lamp, buildings: no licence file supplied.

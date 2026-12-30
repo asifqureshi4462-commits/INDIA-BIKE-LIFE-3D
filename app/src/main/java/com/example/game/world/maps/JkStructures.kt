@@ -134,9 +134,8 @@ internal object JkStructures {
 
     fun lamp(m: MeshBuilder, s: Seg) {
         val w = s.half + 2f
-        val x = s.a[0] - s.uz * w; val z = s.a[2] + s.ux * w
-        m.box(x, z, s.a[1] - 0.3f, s.a[1] + 6f, s.ux, s.uz, 0.11f, 0.11f, 0x5B626B)
-        m.box(x + s.uz * 0.8f, z - s.ux * 0.8f, s.a[1] + 5.8f, s.a[1] + 6.1f, s.ux, s.uz, 0.3f, 0.9f, 0xFFE9A8, 1f)
+        // The model's arm points along x: turn it to reach over the road
+        JkAssets.place(m, "lamp", s.a[0] - s.uz * w, s.a[1] - 0.3f, s.a[2] + s.ux * w, s.uz, -s.ux)
     }
 
     private val font = mapOf(

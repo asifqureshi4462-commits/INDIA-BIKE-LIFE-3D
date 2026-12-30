@@ -59,7 +59,7 @@ object JammuKashmirMap : GameMap {
     override fun hitsStatic(x: Float, z: Float, r: Float) = hitsStatic(x, z, r, Float.MAX_VALUE)
 
     override fun hitsStatic(x: Float, z: Float, r: Float, y: Float): Boolean {
-        if (JkBuildings.hits(x, z, r)) return true
+        if (JkBuildings.hits(x, z, r) || JkLife.hitsTruck(x, z, r, if (y == Float.MAX_VALUE) terrainHeight(x, z) else y)) return true
         val hit = JkRoads.near(x, z)
         if (hit != null) {
             val lat = abs(hit.lateral)
@@ -73,6 +73,10 @@ object JammuKashmirMap : GameMap {
         }
         return JkTerrain.blocks(x, z, r)
     }
+
+    override fun updateActors(dt: Float, playerX: Float, playerZ: Float) = JkLife.update(dt, playerX, playerZ)
+    override fun actors(x: Float, z: Float) = JkLife.actors(x, z)
+    override fun actorMesh(name: String) = JkAssets.mesh(name)
 
     override fun isInTunnel(x: Float, z: Float): Boolean {
         val hit = JkRoads.near(x, z) ?: return false
